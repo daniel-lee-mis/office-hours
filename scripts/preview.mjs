@@ -1,0 +1,15 @@
+process.env.NODE_ENV='development';
+process.env.DEMO_MODE='true';
+process.env.HOST='127.0.0.1';
+process.env.PORT=process.env.PORT || '4179';
+process.env.APP_ORIGIN=process.env.TAILSCALE_DEMO_ORIGIN || `http://localhost:${process.env.PORT}`;
+process.env.MAIL_MODE='disabled';
+process.env.CALENDAR_MODE='disabled';
+process.env.DATABASE_PATH=process.env.TAILSCALE_DEMO_ORIGIN ? './data/tailnet-demo.sqlite' : './data/demo.sqlite';
+const {loadConfig}=await import('../src/config.mjs');
+const {createApp}=await import('../src/server.mjs');
+const config=loadConfig(), {server,store}=createApp(config);
+const {seedDemo}=await import('../src/demo.mjs');
+seedDemo(store);
+server.listen(config.port,config.host,()=>console.log(`Local preview: ${config.origin} (sample accounts; no email is sent)`));
+for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.close(()=>{store.close();process.exit(0);}));

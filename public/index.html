@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#10151f">
+  <meta name="description" content="담당 교과목 수강생을 위한 오피스아워 예약 페이지입니다. 수업·과제, 전공 공부와 진로에 관해 담당 교수와 면담할 시간을 예약할 수 있습니다.">
+  <title>Office Hours · 교과목별 상담 예약</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="demo-banner" class="demo-banner" hidden>미리보기 · 체험 계정과 별도 데이터로 동작하며 이메일·캘린더에 실제 전송하지 않습니다.</div>
+  <header class="header"><div class="header-inner">
+    <a class="brand" href="#"><img class="grid-mark" src="/favicon.svg" width="36" height="36" alt=""><span>Office Hours<small>교과목별 상담 예약</small></span></a>
+    <nav aria-label="주 메뉴"><a class="student-nav" href="#booking">예약하기</a><a class="student-nav" href="#my-booking">내 예약</a><a class="student-nav" href="#guide">이용 안내</a><a id="admin-link" href="#admin" hidden>교수자 관리</a><a id="absence-link" href="/absence.html" hidden>유고결석</a></nav>
+    <div id="language-picker" role="group" aria-label="Language"><button type="button" lang="ko" data-lang="ko" aria-pressed="true">한국어</button><button type="button" lang="en" data-lang="en" aria-pressed="false">English</button><button type="button" lang="zh-CN" data-lang="zh-CN" aria-pressed="false">简体中文</button></div>
+    <div id="account" class="account"></div>
+  </div></header>
+  <main>
+    <section class="hero student-only">
+      <div class="hero-heading">
+        <h1>강의실에서 다 나누지 못한 이야기</h1>
+        <p class="hero-copy">과제에서 막힌 대목이나 다음 학기에 해 보고 싶은 일을 들려주세요. 적어 주신 내용을 미리 읽고 면담을 준비하겠습니다.</p>
+        <a class="course-jump" href="#course-picker">수강 과목 고르기 <span aria-hidden="true">↓</span></a>
+      </div>
+    </section>
+    <div id="global-message" class="message" role="status" aria-live="polite" hidden></div>
+    <nav class="booking-progress student-only" aria-label="예약 신청 순서"><p id="wizard-step-status" class="wizard-mobile-status"></p><ol><li><button type="button" data-step="1"><span class="step-number">1</span><span class="step-label">과목</span></button></li><li><button type="button" data-step="2"><span class="step-number">2</span><span class="step-label">필요시간</span></button></li><li><button type="button" data-step="3"><span class="step-number">3</span><span class="step-label">날짜</span></button></li><li><button type="button" data-step="4"><span class="step-number">4</span><span class="step-label">시간</span></button></li><li><button type="button" data-step="5"><span class="step-number">5</span><span class="step-label">신청정보</span></button></li></ol></nav><section id="course-picker" class="course-picker wizard-panel student-only" data-wizard-panel="1"><h2 class="wizard-panel-title" tabindex="-1">상담할 과목을 선택해 주세요</h2><p>개설 교과목을 먼저 선택하면 해당 과목의 오피스아워가 표시됩니다.</p><div id="course-options" class="course-options"></div></section>
+    <p id="wizard-change-notice" class="wizard-change-notice" role="status" hidden></p>
+    <details id="wizard-summary" class="wizard-summary" hidden><summary><span class="summary-context"><strong id="summary-course"></strong><span id="summary-context"></span></span><span class="summary-action">예약 내용 확인·수정</span></summary><div id="summary-choices"></div></details><section id="booking" class="booking-layout student-only" hidden>
+      <section id="duration-choice" class="wizard-panel" data-wizard-panel="2">
+        <h2 class="wizard-panel-title" tabindex="-1">상담 필요시간을 선택해 주세요</h2>
+        <p class="wizard-help">상담할 내용의 범위를 고려해 15·30·45분 중 선택해 주세요.</p>
+        <select id="consultation-duration" hidden aria-label="상담 필요시간"><option value="">상담 필요시간 선택</option><option value="15">15분</option><option value="30">30분</option><option value="45">45분</option></select>
+        <div class="duration-options"><button type="button" data-duration="15" aria-pressed="false"><strong>15분</strong><span>핵심 사항 확인</span></button><button type="button" data-duration="30" aria-pressed="false"><strong>30분</strong><span>배경 설명과 의견 나누기</span></button><button type="button" data-duration="45" aria-pressed="false"><strong>45분</strong><span>여러 쟁점 함께 검토</span></button></div>
+        <p class="hint">상담 필요시간을 바꾸면 날짜와 시간을 다시 선택해 주세요.</p>
+      </section>
+      <section id="date-choice" class="wizard-panel" data-wizard-panel="3">
+        <h2 class="wizard-panel-title" tabindex="-1">가능한 날짜를 선택해 주세요</h2><p id="date-duration-hint" class="wizard-help"></p>
+        <div id="dates" class="date-grid" aria-label="예약 날짜"></div><div id="selected-summary" class="selected-summary"></div>
+      </section>
+      <div class="booking-main booking-details wizard-panel" data-wizard-panel="5">
+        <div class="form-top"><h2 class="wizard-panel-title" tabindex="-1">로그인하고 신청정보를 작성해 주세요</h2></div>
+        <div id="login-home"><div id="login-panel" class="login-panel"><div class="lock-icon" aria-hidden="true">↗</div><h3>구글 계정으로 간편하게</h3><p>개인 구글 계정도 사용할 수 있어요.<br>예약 알림은 로그인한 계정의 이메일로 보내드립니다.</p><div id="google-button"></div><div id="login-status" class="login-status"></div><div id="demo-logins" class="demo-logins" hidden><button data-role="student" class="primary">학생으로 체험</button><button data-role="student2" class="secondary">다른 학생</button><button data-role="admin" class="secondary">교수자</button></div></div></div>
+        <form id="booking-form" hidden><input type="hidden" name="duration">
+          <label>예약자 이메일<input type="email" data-booker-email readonly><small>로그인한 Google 계정으로 예약 접수와 상담 안내를 받습니다.</small></label>
+          <div class="field-grid"><label>학번 <span>*</span><input name="studentId" required minlength="4" maxlength="20" autocomplete="off" placeholder="예: 202600001"></label><label>이름 <span>*</span><input name="name" required maxlength="60" autocomplete="name" placeholder="수업 명단에 등록된 이름"></label></div>
+          <label>연락처 <span>*</span><input type="tel" name="contactPhone" required maxlength="40" autocomplete="tel" placeholder="예: 010-1234-5678"><small>상담 일정과 관련해 연락 가능한 전화번호를 입력해 주세요.</small></label>
+          <label>학과 <span>*</span><input name="department" required maxlength="100" placeholder="예: 경영학부"></label>
+          <label>상담 주제 <span>*</span><select name="topic" required><option value="">주제를 선택해 주세요</option></select></label><div id="question-guide" class="question-guide" aria-live="polite"></div><label>상담요청사항 <span>*</span><textarea name="question" required maxlength="2000" rows="5" aria-describedby="question-guide"></textarea><small>최대 2,000자 · 작성한 내용은 예약 접수 메일에도 포함됩니다.</small></label>
+          <label>참고 링크 <small>선택 · 과제 문서, 작업 화면, 참고 자료 등의 주소</small><input name="referenceLink" type="url" maxlength="2000" placeholder="https://…"><small>비워도 신청할 수 있습니다. 공유 문서는 교수자가 열람할 수 있는지 확인해 주세요.</small></label>
+          <div class="policy-box"><span aria-hidden="true">ⓘ</span><p>상담 필요시간을 먼저 고른 뒤 예약 가능한 시간 중 선택해 주세요. 예약한 시작 시각은 다른 예약의 취소로 변경되지 않습니다.<br>신청·변경은 오피스아워 시작 24시간 전에 마감됩니다. 취소는 시작 1시간 전까지 가능합니다. 모든 시각은 한국 시간입니다.<strong id="booking-deadline" class="deadline-lines"></strong></p></div>
+          <p class="records-notice" id="record-purpose">상담요청사항과 상담 결과는 면담을 준비하고 상담의 질을 높이기 위해 수집·관리합니다.</p>
+          <label class="check-label"><input type="checkbox" aria-describedby="record-purpose" name="agreement" required><span>시간 배정·취소 규칙과 예약 운영 및 상담 품질 향상을 위한 상담기록 수집·관리에 동의합니다.</span></label>
+          <section id="booking-review" class="booking-review" aria-label="신청 전 예약 확인" hidden><h3>신청 전 예약 내용을 확인해 주세요</h3><dl id="booking-review-content"></dl><button type="button" id="review-edit" class="text-button">예약 내용 수정</button></section>
+          <button class="primary submit-button" type="submit" id="book-button">예약 신청하기 <span>↗</span></button><p id="form-status" class="form-status" role="status"></p>
+        </form>
+      </div>
+      <aside id="time-choice" class="schedule-card wizard-panel" data-wizard-panel="4"><div class="board-date"><span id="board-date"></span><h2 id="schedule-title" class="wizard-panel-title" tabindex="-1">선택한 날의 시간표</h2></div><div class="hero-note"><span class="note-caption" id="hero-days">매주 목요일</span><p id="hero-time">12:00<span>—</span>13:00</p><div><span id="hero-duration">15·30·45분 선택</span><span id="hero-capacity">시간 선택 예약</span><span>한국 시간 KST</span></div></div><p class="schedule-intro" id="schedule-intro">상담 필요시간에 맞는 예약 가능 시간을 확인하세요.</p><p id="student-location" class="location-info"></p><fieldset id="appointment-options" hidden><legend>예약 가능한 상담 시간 <span>*</span></legend><p class="hint">다른 학생도 신청할 수 있도록, 빈 시간이 이어지는 시간대를 제안합니다.</p><div id="appointment-starts" class="appointment-options"></div></fieldset><p class="wizard-time-note">신청정보 작성 후 예약 신청을 완료해 주세요.</p><ol id="slots" class="slots"></ol><div class="schedule-bottom"><span class="tiny-dot"></span><p id="schedule-selection-hint">상담 필요시간과 날짜를 고르면 예약 가능한 시간을 제안합니다.</p></div></aside>
+    </section>
+<section id="wizard-actions" class="wizard-actions student-only"><p id="wizard-status" class="form-status" role="status"></p><div class="wizard-navigation"><button id="wizard-prev" type="button" class="secondary">이전</button><button id="wizard-next" type="button" class="primary">다음</button></div><p id="wizard-note" class="wizard-note"></p></section>
+    <section id="my-booking" class="my-section student-only"><div class="section-title"><div><p class="eyebrow muted">MY APPOINTMENTS</p><h2>내 예약</h2></div><button id="refresh-button" class="text-button">새로고침 ↻</button></div><div id="my-list"></div></section>
+    <section id="admin" class="admin-section" hidden>
+      <div class="section-title"><div><p class="eyebrow muted">FOR THE INSTRUCTOR</p><h2>교수자 관리</h2></div><span class="badge">교수자 관리</span></div>
+      <div class="admin-course-bar"><label>관리할 개설 교과목<select id="admin-course" aria-label="관리할 과목"></select></label><button type="button" id="new-course" class="primary">+ 교과목 개설</button><button type="button" id="edit-course" class="secondary">과목 설정</button></div><p id="course-summary" class="course-summary"></p>
+      <form id="location-form" class="location-settings"><h3>상담 장소</h3><label for="office-location">학생에게 안내할 장소<input id="office-location" name="location" maxlength="300" placeholder="예: 경영관 301호 / 온라인 상담 접속 주소"></label><p class="hint">같은 시간표를 공유하는 과목에 함께 적용됩니다. 새 예약과 다른 날짜로 변경하는 예약부터 반영되며, 기존 예약의 장소는 유지됩니다. 미입력 시 교수자 안내를 확인하도록 표시됩니다.</p><button type="submit" class="secondary">장소 저장</button><p id="location-status" class="form-status" role="status"></p></form>
+      <div class="admin-toolbar"><div><h3>상담 날짜</h3><p class="hint">사용 중인 15분 칸 / 전체 칸 · 30분 상담은 2칸, 45분 상담은 3칸을 사용합니다.</p><div id="admin-dates" role="group" aria-label="관리할 날짜"></div></div><div class="export-actions"><a id="export-date" class="secondary" download>선택 날짜 .md</a><a id="export-course" class="secondary" download>이 과목 전체 .md</a><a href="/api/admin/export" class="secondary" download>모든 과목 .md</a></div></div><div id="admin-content"></div>
+      <details id="guidance-settings" class="settings-panel"><summary><span>상담요청사항 작성 안내</span><small>모든 과목에 공통 적용</small></summary>
+        <form id="guidance-form"><label>공통 안내<textarea name="common" required maxlength="2000" rows="4"></textarea></label><div id="topic-guides"></div><div class="settings-actions"><button class="primary" type="submit">작성 안내 저장</button><button id="reload-guidance" type="button" class="secondary" hidden>최신 안내문 불러오기</button></div><p id="guidance-status" class="form-status" role="status"></p></form>
+      </details>
+      <details id="schedule-settings" class="settings-panel"><summary><span>선택 과목의 오피스아워 시간표</span><small>운영 요일 · 운영 시간 · 15·30·45분 선택 예약</small></summary><form id="schedule-form"><p class="settings-note">시작·종료 시각은 15분 간격으로 선택하며, 하루 운영은 최소 1시간·최대 2시간입니다. 같은 시간표 그룹의 과목에 함께 적용됩니다. 예약 이력이 없는 날짜에 적용됩니다. 예약 이력이 있는 날짜는 기존 시간표를 유지하며, 휴무 처리는 아래 ‘해당 날짜 운영 취소’를 사용해 주세요.</p><div id="weekly-settings"></div><div class="settings-actions"><span class="hint">학생 신청·변경은 오피스아워 시작 24시간 전에 마감되며, 취소는 시작 1시간 전까지 가능합니다(한국 시간). 교수자 신청현황 메일은 해당 주의 첫 오피스아워 신청·변경 마감 직후 주 1회 발송됩니다.</span><button class="primary" type="submit">일정 설정 저장</button></div><p id="settings-status" class="form-status" role="status"></p></form></details>
+      <details class="settings-panel" id="exception-settings"><summary><span>특정일 미운영</span><small>같은 시간표를 공유하는 과목에도 적용됩니다.</small></summary><form id="exception-form"><label>미운영 날짜<input name="date" type="date" required></label><label>학생에게 표시할 미운영 사유<input name="reason" required maxlength="300" placeholder="예: 학회 참석, 공휴일"></label><button class="secondary" type="submit">미운영일 등록</button><p id="exception-status" class="form-status" role="status"></p></form><div id="exception-list"></div></details>
+    </section>
+    <section id="guide" class="guide-section student-only"><div><p class="eyebrow muted">BEFORE WE MEET</p><h2>편안한 상담을 위한<br>세 가지 안내.</h2></div><div class="guide-items"><article><span>01</span><div><h3>필요시간을 고르고 시간을 선택해요</h3><p>15·30·45분 중 상담 필요시간을 고른 뒤, 제안된 시작 시각을 선택해 주세요. 과목별로 하루 한 번 신청할 수 있습니다.</p></div></article><article><span>02</span><div><h3>신청·변경과 취소 마감</h3><p>신청·변경은 오피스아워 시작 24시간 전에 마감됩니다. 취소는 시작 1시간 전까지 가능합니다. 모든 시각은 한국 시간입니다.</p><p>예를 들어, 목요일 12:00에 오피스아워가 시작되면 수요일 12:00에 신청·변경이 마감되고, 목요일 11:00까지 취소할 수 있습니다.</p><p>마감은 개인 상담 시각과 관계없이 해당 날짜의 오피스아워 시작 시각을 기준으로 계산합니다.</p></div></article><article><span>03</span><div><h3>예약 관리는 이 페이지에서</h3><p>접수·변경·취소 알림은 구글 계정 이메일로 발송됩니다. 메일은 발신전용이며, 회신으로 예약을 변경하거나 취소할 수 없습니다.</p><p>상담요청사항과 상담 결과는 면담을 준비하고 상담의 질을 높이기 위해 수집·관리합니다.</p></div></article></div></section>
+  </main>
+  <footer><a class="footer-brand" href="#">Office Hours<span>·</span></a><p>교과목별 상담 예약</p><span>OFFICE HOURS · KST</span></footer>
+  <dialog id="assignment-dialog">
+    <form id="assignment-form">
+      <div class="dialog-top"><h2>학생 면담 직접 배정</h2><button type="button" class="icon-button" data-close="assignment-dialog" aria-label="닫기">×</button></div>
+      <p id="assignment-when"></p>
+      <label>학생 이름<input name="name" required maxlength="60"></label>
+      <div class="field-grid">
+        <label>학번 (선택)<input name="studentId" minlength="4" maxlength="20"></label>
+        <label>학과 (선택)<input name="department" maxlength="100"></label>
+      </div>
+      <label>상담 장소<input name="location" maxlength="300"><small>이 면담에 사용할 장소입니다.</small></label>
+      <label>학생 이메일 (선택)<input type="email" name="email" maxlength="254"><small>입력한 주소로 배정 시간과 장소를 보냅니다.</small></label>
+      <label>상담 필요시간<select name="duration"><option value="15">15분</option><option value="30">30분</option><option value="45">45분</option></select></label><label>전화번호 (선택)<input type="tel" name="phone" maxlength="40"><small>교수자 연락용입니다. 이메일이 없으면 별도로 안내해 주세요.</small></label>
+      <p id="assignment-status" class="form-status" role="status"></p>
+      <button type="submit" class="primary full-width">이 시간에 배정</button>
+    </form>
+  </dialog>
+<dialog id="login-dialog"><div class="dialog-top"><h2>Google 로그인</h2><button type="button" class="icon-button" data-close="login-dialog" aria-label="닫기">×</button></div><div id="login-dialog-content"></div></dialog>
+  <dialog id="edit-dialog"><form id="edit-form"><div class="dialog-top"><h2>예약 변경</h2><button type="button" data-close="edit-dialog" class="icon-button" aria-label="닫기">×</button></div><label>예약자 이메일<input type="email" data-booker-email readonly><small>로그인한 Google 계정으로 예약 접수와 상담 안내를 받습니다.</small></label><label>상담 필요시간<select name="duration" required><option value="15">15분</option><option value="30">30분</option><option value="45">45분</option></select></label><label>상담 날짜<select name="date" required></select></label><p class="hint">상담 길이나 날짜를 바꾸면 예약 가능한 시간을 다시 선택해 주세요.</p><p id="edit-deadline" class="hint deadline-lines"></p><label>예약 가능한 상담 시간<select name="start" required></select></label><div class="field-grid"><label>학번<input name="studentId" required minlength="4" maxlength="20"></label><label>이름<input name="name" required maxlength="60"></label></div><label>연락처<input type="tel" name="contactPhone" maxlength="40" autocomplete="tel" placeholder="예: 010-1234-5678"><small>상담 일정과 관련해 연락 가능한 전화번호를 입력해 주세요.</small></label><label>학과<input name="department" required maxlength="100"></label><label>상담 주제 <span>*</span><select name="topic" required><option value="">주제를 선택해 주세요</option></select></label><div id="edit-question-guide" class="question-guide" aria-live="polite"></div><label>상담요청사항<textarea name="question" aria-describedby="edit-question-guide" required maxlength="2000" rows="6"></textarea></label><label>참고 링크 <small>선택 · 과제 문서, 작업 화면, 참고 자료 등의 주소</small><input name="referenceLink" type="url" maxlength="2000" placeholder="https://…"><small>비워도 신청할 수 있습니다. 공유 문서는 교수자가 열람할 수 있는지 확인해 주세요.</small></label><p class="form-status" id="edit-status" role="status"></p><button type="submit" class="primary full-width">변경 내용 저장</button></form></dialog>
+  <dialog id="confirm-dialog"><div class="dialog-top"><h2 id="confirm-title"></h2><button class="icon-button" data-close="confirm-dialog" aria-label="닫기">×</button></div><p id="confirm-copy"></p><label id="reason-label" hidden>운영 취소 사유<textarea id="close-reason" rows="3" maxlength="300" placeholder="학생에게 안내할 내용을 입력해 주세요."></textarea></label><div class="dialog-actions"><button class="secondary" data-close="confirm-dialog">돌아가기</button><button class="primary" id="confirm-action">확인</button></div><p id="confirm-status" class="form-status" role="status"></p></dialog>
+  <dialog id="feedback-dialog"><form id="feedback-form"><div class="dialog-top"><h2>상담 기록 · 학생 피드백</h2><button type="button" class="icon-button" data-close="feedback-dialog" aria-label="닫기">×</button></div><p id="feedback-student" class="feedback-student"></p><p id="feedback-delivery-hint" class="hint">상담 결과에 안내 사항과 다음에 할 일을 함께 적어주세요. 결과를 저장하면 상담 완료로 전환되고 학생에게 이메일로 전달됩니다.</p><details class="feedback-question" open><summary>상담요청사항</summary><p id="feedback-topic" class="badge"></p><p id="feedback-question"></p><div id="feedback-reference"></div></details><p id="feedback-auto-state" class="badge">상담 예정</p><label>상담 결과 · 학생에게 전달<textarea name="notes" rows="8" maxlength="16000" placeholder="상담에서 확인한 내용, 안내한 방향, 기억할 사항을 기록해 주세요."></textarea></label><label>교수자 전용 메모 <small>학생에게 보내지 않습니다. 이전 비공개 기록도 여기에 보존됩니다.</small><textarea name="privateNotes" rows="4" maxlength="10000"></textarea></label><p id="feedback-updated" class="hint"></p><p id="feedback-status" class="form-status" role="status"></p><div class="dialog-actions"><a id="export-booking" class="secondary" download>저장된 기록 .md</a><button type="submit" class="primary">피드백 저장·메일 발송</button></div></form></dialog>
+<dialog id="course-dialog"><form id="course-form"><div class="dialog-top"><h2>개설 교과목 설정</h2><button type="button" class="icon-button" data-close="course-dialog" aria-label="닫기">×</button></div><label>교과목명<input name="title" required maxlength="120" placeholder="예: MIS개론"></label><div class="field-grid"><label>개설 연도<input name="year" type="number" min="2020" max="2100" required></label><label>학기<select name="term"><option value="spring">1학기 · 3~6월</option><option value="summer">여름계절 · 6~7월</option><option value="fall">2학기 · 9~12월</option><option value="winter">겨울계절 · 12~다음 해 1월</option><option value="custom">기타 · 월 직접 선택</option></select></label></div><fieldset id="custom-months" hidden><legend>오픈할 월 (선택 연도 기준)</legend><div id="month-options"></div></fieldset><label>오피스아워 시간표 그룹<select name="poolId"></select><small>같은 그룹은 같은 슬롯과 정원을 공유합니다. 별도 그룹은 독립 시간표를 사용합니다.</small></label><label class="check-label"><input type="checkbox" name="active"><span>학생에게 개설 과목으로 표시</span></label><p id="course-status" class="form-status" role="status"></p><button type="submit" class="primary full-width">교과목 저장</button>
+  <section id="course-lecture-settings" hidden>
+    <h3>유고결석 신고용 강의시간</h3>
+    <p id="course-lecture-hint" class="hint"></p>
+    <a id="course-lecture-link" class="secondary" target="_blank" rel="noopener">강의시간 설정 (새 탭)</a>
+  </section>
+  <section id="course-management" hidden><h3>보존 및 삭제</h3><p id="course-management-info" class="hint"></p><div class="dialog-actions"><button id="archive-course" class="secondary" type="button">과목 보존</button><button id="delete-course" class="text-button" type="button">과목 삭제</button></div></section>
+</form></dialog>
+</body>
+</html>
