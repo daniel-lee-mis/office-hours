@@ -9,6 +9,15 @@ Office Hours는 대학 수업에서 **상담 예약과 유고결석 신고**를 
 
 [운영 사이트 보기](https://officehour-of-daniel.vercel.app/)
 
+## About the service
+
+Office Hours helps university students and instructors manage office-hour appointments and excused absence requests in one place.
+
+- **Students** sign in with Google to book, reschedule, or cancel an appointment for a course. They can also report an absence, submit a supporting PDF, and receive appointment updates and absence decisions by email.
+- **Instructors** set office-hour times and locations for each course and manage appointment requests and notes. They can review supporting documents, request additional information, and notify students of the outcome.
+
+[Visit the live site](https://officehour-of-daniel.vercel.app/)
+
 ## 로컬에서 체험하기
 
 Node.js 22.13 이상과 npm이 필요합니다. 저장소를 내려받은 뒤 프로젝트 폴더에서 실행합니다.
