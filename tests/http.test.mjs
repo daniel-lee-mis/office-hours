@@ -7,7 +7,7 @@ import http from 'node:http';
 const now=Date.parse('2026-11-06T10:00:00+09:00');
 test('only the professor can publish guidance and stale edits cannot overwrite it',async t=>{
   const {client}=await fixture(t), student=client(), prof=client();
-  await student.login();await prof.login('prof','professor@example.test');
+  await student.login();await prof.login('prof','professor@example.invalid');
   const settings=(await prof.call('/api/bootstrap')).data.guidance;
   const changes={...settings,common:'첫 줄\n둘째 줄'};
   changes.entries['기타'].example='';
@@ -20,7 +20,7 @@ test('only the professor can publish guidance and stale edits cannot overwrite i
   assert.equal(published.common,changes.common);assert.equal(published.entries['기타'].example,'');
 });
 async function fixture(t, clock = () => now) {
-  const config={...loadConfig({GOOGLE_CLIENT_ID:'test-google-client',ADMIN_EMAILS:'professor@example.test'}),origin:'http://localhost'};
+  const config={...loadConfig({GOOGLE_CLIENT_ID:'test-google-client',ADMIN_EMAILS:'professor@example.invalid'}),origin:'http://localhost'};
   const store=new Store(':memory:',{clock});
   const {server}=createApp(config,{store,verifyIdentity:async raw=>JSON.parse(raw)});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -32,7 +32,7 @@ async function fixture(t, clock = () => now) {
     const set=response.headers.get('set-cookie');if(set)this.cookie=set.split(';')[0];
     const data=await response.json();if(data.csrf){this.csrf=data.csrf;this.nonce=data.nonce;}
     return {status:response.status,data};
-  },async login(id='student',email='personal@example.test'){
+  },async login(id='student',email='personal@example.invalid'){
     await this.call('/api/bootstrap');const r=await this.call('/api/auth/google',{credential:JSON.stringify({sub:id,email,email_verified:true,nonce:this.nonce})});
     await this.call('/api/bootstrap');return r;
   }});
@@ -41,11 +41,11 @@ async function fixture(t, clock = () => now) {
 test('personal Google account accepted, session rotates, no domain restriction',async t=>{
   const {client}=await fixture(t),c=client();await c.call('/api/bootstrap');const before=c.cookie;
   assert.equal((await c.login()).status,200);assert.notEqual(c.cookie,before);
-  const r=await c.call('/api/bootstrap');assert.equal(r.data.user.email,'personal@example.test');assert.equal(r.data.user.admin,false);
+  const r=await c.call('/api/bootstrap');assert.equal(r.data.user.email,'personal@example.invalid');assert.equal(r.data.user.admin,false);
 });
 
 test('admin settings reject forged ranges without changing saved settings',async t=>{
-  const {client}=await fixture(t),prof=client();await prof.login('prof','professor@example.test');
+  const {client}=await fixture(t),prof=client();await prof.login('prof','professor@example.invalid');
   const route='/api/admin/settings?courseId=1',original=(await prof.call(route)).data;
   for(const [start,end] of [['12:10','13:10'],['12:00','12:45'],['12:00','14:15']]){
     const changed=structuredClone(original);Object.assign(changed.weekly[4],{start,end});
@@ -59,7 +59,7 @@ test('admin settings reject forged ranges without changing saved settings',async
 test('bad nonce and unverified email rejected',async t=>{
   const {client}=await fixture(t),c=client();await c.call('/api/bootstrap');
   for(const payload of [{nonce:'wrong',email_verified:true},{nonce:c.nonce,email_verified:false}]) {
-    const r=await c.call('/api/auth/google',{credential:JSON.stringify({sub:'a',email:'a@example.test',...payload})});assert.equal(r.status,401);
+    const r=await c.call('/api/auth/google',{credential:JSON.stringify({sub:'a',email:'a@example.invalid',...payload})});assert.equal(r.status,401);
   }
 });
 test('anonymous, missing CSRF, foreign Origin, and non-admin requests blocked',async t=>{
@@ -71,7 +71,7 @@ test('anonymous, missing CSRF, foreign Origin, and non-admin requests blocked',a
 });
 test('simultaneous requests allocate only three seats without duplicate ranks',async t=>{
   const {client,store}=await fixture(t),clients=Array.from({length:10},()=>client());
-  await Promise.all(clients.map((c,i)=>c.login('student'+i,`s${i}@gmail.com`)));
+  await Promise.all(clients.map((c,i)=>c.login('student'+i,`s${i}@example.invalid`)));
   const results=await Promise.all(clients.map((c,i)=>c.call('/api/bookings',{courseId:1,date:'2026-11-12',studentId:'202600'+String(i).padStart(3,'0'),name:'학생'+i,contactPhone:'010-1234-5678',department:'경영',question:'질문'},{'Idempotency-Key':'parallel-unique-key-'+i})));
   assert.equal(results.filter(r=>r.status===201).length,3);assert.equal(results.filter(r=>r.status===409).length,7);
   assert.deepEqual(store.db.prepare("SELECT rank FROM bookings WHERE state='active' ORDER BY rank").all().map(r=>r.rank),[1,2,3]);
@@ -127,7 +127,7 @@ test('HTTP exposes the 24-hour intake cutoff and keeps a separate cancellation w
   assert.equal((await student.call('/api/bookings/'+id+'/cancel',{version})).status,200);
 });
 test('only verified admin email may close a day',async t=>{
-  const {client}=await fixture(t),c=client();await c.login('professor','professor@example.test');
+  const {client}=await fixture(t),c=client();await c.login('professor','professor@example.invalid');
   assert.equal((await c.call('/api/admin/day',{date:'2026-11-12',closed:true,reason:'휴강'})).status,200);
   const schedule=(await c.call('/api/schedule?courseId=1')).data;assert.equal(schedule.dates[0].operatingClosed,true);
 });
@@ -148,12 +148,12 @@ test('student cannot read/update schedule, feedback, or export private records',
   const b=store.create('student',{date:'2026-11-12',studentId:'202600001',name:'학생',contactPhone:'010-1234-5678',department:'경영',question:'질문'},'private-feedback-test');
   store.saveFeedback('professor',b.id,{status:'completed',notes:'private-note-secret',nextSteps:'',version:0});
   assert.doesNotMatch(JSON.stringify((await c.call('/api/bookings')).data),/private-note-secret|feedback/);
-  for(const path of ['/api/admin/settings','/api/admin/export','/api/admin/export?id='+b.id])assert.equal((await c.call(path)).status,403);
+  for(const path of ['/api/admin/settings','/api/admin/overview?courseId=1','/api/admin/export','/api/admin/export?id='+b.id])assert.equal((await c.call(path)).status,403);
   assert.equal((await c.call(`/api/admin/bookings/${b.id}/feedback`,{status:'completed',notes:'changed',nextSteps:'',version:1})).status,403);
   assert.equal((await c.call('/api/admin/settings',store.settings())).status,403);
 });
 test('admin export is a UTF-8 markdown attachment containing saved feedback',async t=>{
-  const {client,store,url}=await fixture(t),c=client();await c.login('professor','professor@example.test');store.upsertIdentity('s','s@example.test');
+  const {client,store,url}=await fixture(t),c=client();await c.login('professor','professor@example.invalid');store.upsertIdentity('s','s@example.invalid');
   const b=store.create('s',{date:'2026-11-12',studentId:'202600001',name:'학생',contactPhone:'010-1234-5678',department:'경영',question:'질문'},'admin-export-test-key');
   assert.equal((await c.call(`/api/admin/bookings/${b.id}/feedback`,{status:'completed',notes:'상담 피드백 저장',nextSteps:'다음 단계',version:0})).status,200);
   const r=await fetch(url+'/api/admin/export?id='+b.id,{headers:{Cookie:c.cookie}});
@@ -166,7 +166,7 @@ test('only professors assign a slot; public and other student views contain no c
   const key={'Idempotency-Key':'admin-http-assignment-01'};
   const guest=client();await guest.call('/api/bootstrap');assert.equal((await guest.call(route,input,key)).status,401);
   const student=client();await student.login();assert.equal((await student.call(route,input,key)).status,403);
-  const prof=client();await prof.login('prof','professor@example.test');assert.equal((await prof.call(route,input,key)).status,201);
+  const prof=client();await prof.login('prof','professor@example.invalid');assert.equal((await prof.call(route,input,key)).status,201);
   const publicDay=(await guest.call('/api/schedule?courseId=1')).data;
   assert.deepEqual(publicDay.dates[0].bookedRanks,[3]);assert.doesNotMatch(JSON.stringify(publicDay),/지정면담대상|010-1000|target@example/);
   assert.deepEqual((await student.call('/api/bookings')).data.bookings,[]);

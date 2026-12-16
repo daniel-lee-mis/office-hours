@@ -26,6 +26,11 @@ export const PRODUCTION_NOTICE_VERSION='absence-2026-11-30-v2';
 const supplementable=new Set(['pending','submitted','expired','supplement_requested','supplement_expired']);
 const dateOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const clean=(v,min,max,label)=>{if(typeof v!=='string'||v.trim().length<min||v.trim().length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v))fail(400,'FIELDS',label+'을 확인해 주세요.');return v.trim();};
+function singleLineProfileField(value,min,max,label){
+  const field=clean(value,min,max,label);
+  if(/[\r\n]/.test(field))fail(400,'FIELDS',label+'을 한 줄로 입력해 주세요.');
+  return field;
+}
 const minute=s=>/^([01]\d|2[0-3]):[0-5]\d$/.test(s)?Number(s.slice(0,2))*60+Number(s.slice(3)):NaN;
 function studentCourseFilter(courseId){
   if(courseId===undefined)return {where:'1=1',args:[]};
@@ -148,7 +153,7 @@ export class AbsenceDomain{
     if(!identity||identity.disabled||identity.student_id)fail(403,'ACCOUNT','로그인한 계정을 확인해 주세요.');
     if(this.rejoinStatus(userId))fail(409,'REJOIN_PENDING','재가입 승인 대기 중입니다.');
     const sid=clean(input.studentNumber,4,20,'학번');if(!/^\d{4,20}$/.test(sid))fail(400,'STUDENT_NUMBER','학번은 숫자 4~20자리로 입력해 주세요.');
-    const name=clean(input.name,2,60,'이름'),department=clean(input.department,1,100,'학과');
+    const name=singleLineProfileField(input.name,2,60,'이름'),department=singleLineProfileField(input.department,1,100,'학과');
     if(input.agreement!==true)fail(400,'AGREEMENT','계정정보 등록 안내를 확인해 주세요.');
     const existing=this.db.prepare('SELECT * FROM proto_students WHERE student_number=?').get(sid);
     if(existing){
@@ -191,7 +196,7 @@ export class AbsenceDomain{
     if(input.action==='correct'){
       const number=clean(input.studentNumber,4,20,'학번');if(!/^\d{4,20}$/.test(number))fail(400,'STUDENT_NUMBER','학번은 숫자로 입력해 주세요.');
       const other=this.db.prepare('SELECT id FROM proto_students WHERE student_number=? AND id!=?').get(number,id);if(other)fail(409,'DUPLICATE_STUDENT','이미 등록된 학번입니다.');
-      const name=clean(input.name,2,60,'이름'),department=clean(input.department,1,100,'학과'),reason=clean(input.reason,2,300,'정정 사유');
+      const name=singleLineProfileField(input.name,2,60,'이름'),department=singleLineProfileField(input.department,1,100,'학과'),reason=clean(input.reason,2,300,'정정 사유');
       this.db.prepare('UPDATE proto_students SET student_number=?,name=?,department=? WHERE id=?').run(number,name,department,id);
       this.db.prepare('UPDATE users SET student_id=?,name=?,department=? WHERE id=?').run(number,name,department,id);
       this.audit(actor,'profile_corrected',id,{before:p,after:{number,name,department},reason});return;
@@ -216,20 +221,68 @@ export class AbsenceDomain{
     const [ey,em]=c.endMonth.split('-').map(Number),last=new Date(Date.UTC(ey,em,0)).toISOString().slice(0,10);
     return {courseId:c.id,startDate:`${c.year}-${String(Math.min(...c.months.filter(m=>c.term!=='winter'||m!==1))).padStart(2,'0')}-01`,endDate:last,weekly:Array.from({length:7},(_,day)=>({day,enabled:!this.production&&day===(c.id===1?4:1),start:c.id===1?'15:00':'10:00',end:c.id===1?'16:30':'11:30'})),version:0};
   }
-  saveLecture(actor,courseId,input){return this.base.tx(()=>{
-    const current=this.lectureConfig(courseId);if(input.version!==current.version)fail(409,'STALE','설정이 변경되었습니다. 다시 열어 주세요.');
-    if(!dateOK(input.startDate)||!dateOK(input.endDate)||input.startDate>input.endDate)fail(400,'LECTURE_DATES','강의 운영기간을 확인해 주세요.');
-    if(!Array.isArray(input.weekly)||input.weekly.length!==7)fail(400,'LECTURE_WEEK','요일별 강의시간을 확인해 주세요.');
-    const weekly=input.weekly.map((w,day)=>{if(!w||w.day!==day||typeof w.enabled!=='boolean'||!Number.isFinite(minute(w.start))||!Number.isFinite(minute(w.end))||minute(w.start)>=minute(w.end))fail(400,'LECTURE_TIME','강의 시작·종료 시각을 확인해 주세요.');return {day,enabled:w.enabled,start:w.start,end:w.end};});
-    if(!weekly.some(w=>w.enabled))fail(400,'LECTURE_WEEK','운영 요일을 하나 이상 선택해 주세요.');
-    this.db.prepare('INSERT INTO proto_lectures VALUES(?,?,?,?,1) ON CONFLICT(course_id) DO UPDATE SET start_date=excluded.start_date,end_date=excluded.end_date,weekly=excluded.weekly,version=proto_lectures.version+1').run(courseId,input.startDate,input.endDate,JSON.stringify(weekly));
-    this.audit(actor,'lecture_saved',String(courseId));return this.lectureConfig(courseId);
-  });}
+  lectureExceptions(courseId){
+    return this.db.prepare('SELECT date,reason FROM proto_closed WHERE course_id=? ORDER BY date').all(courseId);
+  }
+  saveLecture(actor,courseId,input,{insideTransaction=false,skipUnchanged=false,termChanged=false,exceptions}={}){
+    const save=()=>{
+      if(!input||typeof input!=='object'||Array.isArray(input))fail(400,'LECTURE','강의시간을 입력해 주세요.');
+      const course=this.base.course(courseId),current=this.lectureConfig(courseId);
+      if(!dateOK(input.startDate)||!dateOK(input.endDate)||input.startDate>input.endDate)fail(400,'LECTURE_DATES','강의 운영기간을 확인해 주세요.');
+      if(!Array.isArray(input.weekly)||input.weekly.length!==7)fail(400,'LECTURE_WEEK','요일별 강의시간을 확인해 주세요.');
+      const weekly=input.weekly.map((w,day)=>{
+        if(!w||w.day!==day||typeof w.enabled!=='boolean'||!Number.isFinite(minute(w.start))||!Number.isFinite(minute(w.end))||minute(w.start)>=minute(w.end))fail(400,'LECTURE_TIME','강의 시작·종료 시각을 확인해 주세요.');
+        return {day,enabled:w.enabled,start:w.start,end:w.end};
+      });
+      if(!weekly.some(w=>w.enabled))fail(400,'LECTURE_WEEK','운영 요일을 하나 이상 선택해 주세요.');
+      const datesChanged=!current.version||current.startDate!==input.startDate||current.endDate!==input.endDate||termChanged;
+      const scheduleChanged=datesChanged||weekly.some((row,day)=>['enabled','start','end'].some(key=>row[key]!==current.weekly[day]?.[key]));
+      const changes=exceptions===undefined?null:this.validateLectureExceptions(courseId,input,exceptions);
+      if(skipUnchanged&&!scheduleChanged&&!changes)return current;
+      if(input.version!==current.version)fail(409,'STALE','강의 설정이 변경되었습니다. 다시 열어 주세요.');
+      const term={year:course.year,term:course.term,months:course.months};
+      if(datesChanged){
+        if(!inTerm(input.startDate,term)||!inTerm(input.endDate,term))fail(400,'LECTURE_DATES','강의 운영기간은 선택한 학기의 개설 기간 안에 입력해 주세요.');
+        const conflicts=this.db.prepare("SELECT DISTINCT date FROM bookings WHERE course_id=? AND state='active' AND date>=?").all(courseId,kstDate(this.base.clock()));
+        const availability={...term,lectureStartDate:input.startDate,lectureEndDate:input.endDate};
+        if(conflicts.some(({date})=>!inTerm(date,availability)))fail(409,'COURSE_BOOKINGS','운영기간 밖에 확정된 상담이 있습니다. 해당 예약을 확인한 뒤 운영기간을 변경해 주세요.');
+      }
+      this.db.prepare('INSERT INTO proto_lectures VALUES(?,?,?,?,1) ON CONFLICT(course_id) DO UPDATE SET start_date=excluded.start_date,end_date=excluded.end_date,weekly=excluded.weekly,version=proto_lectures.version+1').run(courseId,input.startDate,input.endDate,JSON.stringify(weekly));
+      if(changes){
+        const remove=this.db.prepare('DELETE FROM proto_closed WHERE course_id=? AND date=?');
+        const upsert=this.db.prepare('INSERT INTO proto_closed VALUES(?,?,?) ON CONFLICT(course_id,date) DO UPDATE SET reason=excluded.reason');
+        for(const date of changes.removed)remove.run(courseId,date);
+        for(const [date,reason] of changes.changed)upsert.run(courseId,date,reason);
+        this.audit(actor,'lecture_exceptions_saved',String(courseId));
+      }
+      this.audit(actor,'lecture_saved',String(courseId));
+      return this.lectureConfig(courseId);
+    };
+    return insideTransaction?save():this.base.tx(save);
+  }
+  validateLectureExceptions(courseId,input,exceptions){
+    if(!Array.isArray(exceptions)||exceptions.length>366)fail(400,'LECTURE_EXCEPTIONS','휴강일 목록을 확인해 주세요.');
+    const previous=new Map(this.lectureExceptions(courseId).map(({date,reason})=>[date,reason]));
+    const dates=new Set(),changed=[];
+    for(const row of exceptions){
+      const date=row?.date;
+      if(!dateOK(date)||dates.has(date))fail(400,'LECTURE_EXCEPTIONS','중복되지 않는 휴강 날짜를 입력해 주세요.');
+      dates.add(date);
+      const reason=clean(row.reason,2,300,'휴강 사유');
+      if(previous.get(date)!==reason){
+        if(date<input.startDate||date>input.endDate)fail(400,'LECTURE_EXCEPTIONS','휴강일은 강의 운영기간 안에서 선택해 주세요.');
+        changed.push([date,reason]);
+      }
+    }
+    const removed=[...previous.keys()].filter(date=>!dates.has(date));
+    return changed.length||removed.length?{changed,removed}:null;
+  }
   closeLecture(actor,courseId,input){return this.base.tx(()=>{
     this.base.course(courseId);if(!dateOK(input.date))fail(400,'DATE','휴강 날짜를 확인해 주세요.');
     if(input.closed===true)this.db.prepare('INSERT INTO proto_closed VALUES(?,?,?) ON CONFLICT(course_id,date) DO UPDATE SET reason=excluded.reason').run(courseId,input.date,clean(input.reason,2,300,'휴강 사유'));
     else if(input.closed===false)this.db.prepare('DELETE FROM proto_closed WHERE course_id=? AND date=?').run(courseId,input.date);
     else fail(400,'CLOSED','운영 여부를 확인해 주세요.');
+    this.db.prepare('UPDATE proto_lectures SET version=version+1 WHERE course_id=?').run(courseId);
     this.audit(actor,'lecture_exception',String(courseId),{date:input.date,closed:input.closed});
   });}
   sessions(courseId,{future=true}={}){
@@ -251,7 +304,31 @@ export class AbsenceDomain{
   owned(id,userId){const r=this.row(id);if(!r||r.student_id!==userId)fail(404,'NOT_FOUND','신청 건을 찾을 수 없습니다.');return r;}
   hasApplication(id){return !!this.db.prepare("SELECT 1 FROM proto_documents d JOIN proto_document_metadata m ON m.document_id=d.id WHERE d.absence_id=? AND m.kind='application' LIMIT 1").get(id);}
   studentView(id,userId){const r=this.owned(id,userId),course=this.base.course(r.course_id);return {id:r.id,courseId:r.course_id,courseTitle:course.title,date:r.lecture_date,start:r.lecture_start,end:r.lecture_end,reportClosesAt:Date.parse(r.lecture_date+'T'+r.lecture_end+':00+09:00'),state:r.state,stateLabel:STATES[r.state],created:r.created,deadline:r.deadline,submitted:r.submitted,processed:r.processed,version:r.version,...(r.supplement_deadline?{supplementReason:r.supplement_reason,supplementDeadline:r.deadline,applicationOnFile:this.hasApplication(id)}:{}),...(['answered','processed'].includes(r.state)?{reply:r.reply}:{})};}
-  adminView(id){const r=this.row(id);if(!r)fail(404,'NOT_FOUND','신청 건을 찾을 수 없습니다.');const p=this.profile(r.student_id);return {...r,courseTitle:this.base.course(r.course_id).title,student:p,email:this.base.user(r.student_id).email,files:this.db.prepare("SELECT d.id,d.name,d.bytes,coalesce(m.kind,'legacy') AS kind,m.submitted_at AS submittedAt FROM proto_documents d LEFT JOIN proto_document_metadata m ON m.document_id=d.id WHERE d.absence_id=? ORDER BY m.submitted_at DESC,d.rowid").all(id),history:this.db.prepare('SELECT action,detail,created FROM proto_audit WHERE entity_id=? ORDER BY id').all(id)};}
+  documentList(id){
+    return this.db.prepare(`SELECT d.id,d.name,d.bytes,coalesce(m.kind,'legacy') AS kind,m.submitted_at AS submittedAt
+      FROM proto_documents d LEFT JOIN proto_document_metadata m ON m.document_id=d.id
+      WHERE d.absence_id=? ORDER BY m.submitted_at DESC,d.rowid`).all(id);
+  }
+  adminView(id){
+    const r=this.row(id);
+    if(!r)fail(404,'NOT_FOUND','신청 건을 찾을 수 없습니다.');
+    return {...r,courseTitle:this.base.course(r.course_id).title,student:this.profile(r.student_id),
+      email:this.base.user(r.student_id).email,files:this.documentList(id),
+      history:this.db.prepare('SELECT action,detail,created FROM proto_audit WHERE entity_id=? ORDER BY id').all(id)};
+  }
+  courseCases(courseId){
+    const courseTitle=this.base.course(courseId).title;
+    const rows=this.db.prepare(`
+      SELECT a.id,a.course_id,a.lecture_date,a.lecture_start,a.lecture_end,a.category,a.reason,
+        a.state,a.created,a.deadline,a.submitted,a.processed,a.note,a.reply,a.retention,a.version,
+        a.supplement_reason,a.supplement_deadline,s.name,s.student_number,s.department,u.email
+      FROM proto_absences a JOIN proto_students s ON s.id=a.student_id JOIN users u ON u.id=s.id
+      WHERE a.course_id=? ORDER BY a.created DESC
+    `).all(courseId);
+    return rows.map(({name,student_number,department,...record})=>({
+      ...record,courseTitle,student:{name,studentNumber:student_number,department},files:this.documentList(record.id),
+    }));
+  }
   adminRows(){return this.db.prepare('SELECT id FROM proto_absences ORDER BY created DESC').all().map(r=>this.adminView(r.id));}
   previewMailBody(body){
     const message=body+'\n\n이 메일은 발신 전용이며 회신할 수 없습니다.';

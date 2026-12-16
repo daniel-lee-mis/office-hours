@@ -73,6 +73,10 @@ main { padding-block: 31px 52px; }
 .page-heading p { max-width: 65ch; margin-top: 8px; color: var(--muted); }
 .panel { padding: 24px; margin-bottom: 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 15px; }
 .sign-in { max-width: 620px; margin-inline: auto; }
+.lecture-summary { margin: 16px 0 12px; }
+.lecture-summary div { display:grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr); gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.lecture-summary dt { color: var(--muted); }
+.lecture-summary dd { margin: 0; overflow-wrap: anywhere; }
 .absence-course-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; }
 .absence-course-card { display: grid; justify-items: start; gap: 5px; padding: 18px; color: var(--ink); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .absence-course-card:hover { border-color: var(--accent); background: var(--panel-raised); }
@@ -150,6 +154,18 @@ summary { min-height: 32px; align-content: center; cursor: pointer; color: var(-
 .exception { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
 #notice { color: var(--good); background: #21382f; border: 1px solid #658a78; border-radius: 8px; padding: 12px 14px; margin-bottom: 17px; }
 #notice.error { color: #ffd9d5; background: #422c2c; border-color: #a16b66; }
+#decision-result {
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 24px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#decision-result::backdrop { background: rgb(0 0 0 / .76); }
+#decision-result-detail { margin-block: 12px; white-space: pre-line; }
+#decision-result .actions { justify-content: flex-end; }
 @media (max-width: 700px) {
   .topbar-inner, #navigation, main { padding-inline: 14px; }
   .topbar-inner { gap: 7px; }

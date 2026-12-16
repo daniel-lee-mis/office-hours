@@ -46,11 +46,51 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
     store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proto_identities'").get();
   const absenceIdentity = absence || (hasAbsenceIdentity ? new AbsenceDomain(store,{production:true,identityOnly:true}) : null);
   const absenceApi = absence ? createAbsenceApi(absence,store,config,readBody,runtime?.directUploads ?? injectedDirectUploads) : null;
-  const enforceProfile = (user,data) => {
-    const profile=absenceIdentity?.profile(user.id);
+  const bookingProfile = (user,admin) => {
+    if(admin)return null;
+    return absence ? absence.requireProfile(user.id) : absenceIdentity?.profile(user.id);
+  };
+  const enforceProfile = (profile,data) => {
     if (profile && (profile.retired || data.studentId!==profile.studentNumber || data.name!==profile.name || data.department!==profile.department)) {
       fail(409,'PROFILE_LOCKED','등록된 학생정보를 사용해 주세요. 정정은 교수자에게 요청해 주세요.');
     }
+  };
+  const courseSettings = course => ({
+    ...course,
+    history:store.courseHistory(course.id),
+    lecture:absence?.lectureConfig(course.id)??null,
+    lectureExceptions:absence?.lectureExceptions(course.id)??[],
+    officeHours:store.settings(course.pool_id),
+  });
+  const saveCourseSettings = (actor,input) => {
+    const hasSchedule=Object.hasOwn(input,'lecture');
+    const hasExceptions=Object.hasOwn(input,'lectureExceptions');
+    const hasOfficeHours=Object.hasOwn(input,'officeHours');
+    if((hasSchedule||hasExceptions)&&!absence)fail(400,'LECTURE_DISABLED','강의시간 설정을 사용할 수 없습니다.');
+    if(hasExceptions&&!hasSchedule)fail(400,'LECTURE','휴강일을 저장하려면 현재 강의시간도 보내 주세요.');
+    const previous=input.id?store.course(input.id):null;
+    return store.saveCourse(actor,input,{afterSave:courseId=>{
+      const course=store.course(courseId);
+      if(hasSchedule){
+        const termChanged=previous&&(course.year!==previous.year||course.term!==previous.term||
+          course.months.length!==previous.months.length||course.months.some(month=>!previous.months.includes(month)));
+        absence.saveLecture(actor,courseId,input.lecture,{insideTransaction:true,skipUnchanged:true,termChanged,
+          exceptions:hasExceptions?input.lectureExceptions:undefined});
+      }
+      if(!hasOfficeHours)return;
+      const hours=input.officeHours;
+      if(!hours||typeof hours!=='object'||!Array.isArray(hours.weekly))fail(400,'INVALID_SCHEDULE','오피스아워 시간표를 입력해 주세요.');
+      const current=store.settings(course.pool_id);
+      const location=typeof hours.location==='string'?hours.location.trim():hours.location;
+      const keys=['enabled','start','end','duration','buffer','maxBookings','flexible'];
+      const sameWeekly=hours.weekly.length===current.weekly.length&&current.weekly.every(row=>{
+        const next=hours.weekly.find(value=>value?.weekday===row.weekday);
+        return next&&keys.every(key=>key==='flexible'?Boolean(next[key])===Boolean(row[key]):next[key]===row[key]);
+      });
+      if(sameWeekly&&(location===current.location||location===undefined))return;
+      const version=Number(input.poolId)?hours.version:current.version;
+      store.saveSettings(actor,{...hours,version},course.pool_id,{insideTransaction:true});
+    }});
   };
   const limits=new Map();
   const server=http.createServer(async (req,res) => {
@@ -77,7 +117,7 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
         if (absenceApi) Object.assign(files,{'/absence.html':'absence.html','/absence.js':'absence.js','/absence.css':'absence.css'});
         if (req.method!=='GET' || !files[url.pathname]) fail(404,'NOT_FOUND','페이지를 찾을 수 없습니다.');
         const file=files[url.pathname];
-        const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',webp:'image/webp',png:'image/png',gif:'image/gif'};
+        const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml'};
         res.setHeader('Content-Type',types[file.split('.').pop()]);
         return res.end(await readFile(path.join(publicDir,file)));
       }
@@ -93,7 +133,11 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
         const user=session.user_id?store.user(session.user_id):null;
         const summary=safeUser(user,config);
         if(summary&&absenceIdentity)summary.profile=absenceIdentity.profile(user.id);
+        const student=summary&&!summary.admin;
+        const profileRequired=Boolean(absence&&student&&(!summary.profile||summary.profile.retired));
+        const pendingRejoin=absence&&student?absence.rejoinStatus(user.id):null;
         return json({csrf:session.csrf,nonce:session.nonce,user:summary,demo:config.demo,testMode:config.testMode,absenceEnabled:!!absenceApi,
+          profileRequired,pendingRejoin,
           googleClientId:config.googleClientId,loginConfigured:!!config.googleClientId,guidance:store.guidance(),
           location:config.location,courses:store.courses(!!user&&config.admins.includes(user.email.toLowerCase())),dates:[],weekly:[],serverTime:now,
           ...(config.demo ? {mailDisabled:true} : {})});
@@ -113,6 +157,8 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
         if(id!==-1){
           editing=store.booking(id);
           if(!session?.user_id||editing?.user_id!==session.user_id||editing.course_id!==courseId||editing.state!=='active')fail(404,'NOT_FOUND','예약을 찾을 수 없습니다.');
+          const owner=store.user(session.user_id);
+          bookingProfile(owner,config.admins.includes(owner.email.toLowerCase()));
         }
         const intake=store.bookingIntake(date,courseId);
         const canBook=intake.canBook&&(!editing||store.view(editing).canChange);
@@ -166,22 +212,31 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
       if (url.pathname==='/api/auth/logout' && req.method==='POST') {
         store.deleteSession(session.id); const fresh=store.createSession(); setSession(fresh); return json({ok:true});
       }
-      if (url.pathname==='/api/bookings' && req.method==='GET') return json({bookings:store.mine(user.id)});
+      if (url.pathname==='/api/bookings' && req.method==='GET') {
+        bookingProfile(user,admin);
+        return json({bookings:store.mine(user.id)});
+      }
       if (url.pathname==='/api/bookings' && req.method==='POST') {
-        const data=await readBody(req);if(!Number.isInteger(data.courseId))fail(400,'COURSE_REQUIRED','먼저 과목을 선택해 주세요.');
-        if(!admin)enforceProfile(user,data);
+        const data=await readBody(req);
+        enforceProfile(bookingProfile(user,admin),data);
+        if(!Number.isInteger(data.courseId))fail(400,'COURSE_REQUIRED','먼저 과목을 선택해 주세요.');
         return json({booking:store.create(user.id,data,req.headers['idempotency-key'])},201);
       }
       const match=url.pathname.match(/^\/api\/bookings\/(\d+)(\/cancel)?$/);
       if (match && req.method==='POST') {
         const data=await readBody(req);
-        if(!admin&&!match[2])enforceProfile(user,data);
+        const profile=bookingProfile(user,admin);
+        if(!match[2])enforceProfile(profile,data);
         return json({booking:match[2]?store.cancel(user.id,Number(match[1]),data.version):store.update(user.id,Number(match[1]),data)});
       }
       if (url.pathname.startsWith('/api/admin/')) {
         if (!admin) fail(403,'FORBIDDEN','교수자만 접근할 수 있습니다.');
-        if(url.pathname==='/api/admin/courses'&&req.method==='GET')return json({courses:store.courses(true).map(c=>({...c,history:store.courseHistory(c.id)})),pools:store.pools()});
-        if(url.pathname==='/api/admin/courses'&&req.method==='POST')return json({course:store.saveCourse(user.id,await readBody(req))});
+        if(url.pathname==='/api/admin/courses'&&req.method==='GET'){
+          return json({courses:store.courses(true).map(courseSettings),pools:store.pools().map(pool=>({
+            ...pool,officeHours:store.settings(pool.id),
+          }))});
+        }
+        if(url.pathname==='/api/admin/courses'&&req.method==='POST')return json({course:courseSettings(saveCourseSettings(user.id,await readBody(req)))});
         const manage=url.pathname.match(/^\/api\/admin\/courses\/(\d+)\/manage$/);
         if(manage&&req.method==='POST'){
           const courseId=Number(manage[1]),data=await readBody(req);
@@ -191,6 +246,9 @@ export function createApp(config,{store = new Store(config.databasePath,{origin:
           return json(store.manageCourse(user.id,courseId,data,config));
         }
         const courseId=Number(url.searchParams.get('courseId')||1);
+        if (url.pathname==='/api/admin/overview' && req.method==='GET') {
+          return json({...store.adminOverview(courseId),mailMode:config.mailMode,calendarMode:config.calendarMode});
+        }
         if (url.pathname === '/api/admin/assignments' && req.method === 'POST') {
           const booking = store.assignSlot(user.id, courseId, await readBody(req), req.headers['idempotency-key']);
           return json({booking},201);

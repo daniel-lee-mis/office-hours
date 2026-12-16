@@ -204,6 +204,11 @@ export function studentError(error={}, cancelling=false) {
     INVALID_DATE:['Choose an open date for this course.','请选择该课程开放的日期。'],
     STALE:['Your booking changed. Refresh and try again.','预约已变更，请刷新后重试。'],
     AUTH_REQUIRED:['Sign in to continue.','请先登录。'],
+    PROFILE_REQUIRED:['Register your student details before applying.','请先登记学生基本信息。'],
+    PROFILE_LOCKED:['Your registered student details changed. Review them and try again.','登记的学生信息已更改，请确认后重试。'],
+    DUPLICATE_STUDENT:['This student ID is already registered. Sign in with your original account or contact your instructor.','此学号已登记。请使用原账号登录或联系老师。'],
+    STUDENT_NUMBER:['Enter a student ID with 4–20 digits.','请输入 4～20 位数字的学号。'],
+    AGREEMENT:['Confirm the student information notice before registering.','请确认学生信息说明后再登记。'],
     LOGIN_FAILED:['Google sign-in failed. Please try again.','Google 登录失败，请重试。'],
     CSRF:['Refresh the page and try again.','请刷新页面后重试。']
   };

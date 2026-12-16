@@ -1,4 +1,4 @@
-import { applyCourseTheme, readLastCourse, saveLastCourse } from './course-view.js';
+import { applyCourseTheme, readLastCourse, saveLastCourse, resetOnAccountChange, coursePath, instructorNavigation } from './course-view.js';
 
 const $ = selector => document.querySelector(selector);
 const root = $('#app');
@@ -24,9 +24,17 @@ const chooseCourse = pageParams.get('choose') === '1';
 const settingsPage = pageParams.get('section') === 'settings';
 const chooserPath = '/absence.html';
 const signInPath = '/?next=absence';
+function requestedCourseId() {
+  const id = new URLSearchParams(location.search).get('course');
+  return /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) ? id : null;
+}
+function signInLink(course) {
+  const id = course?.id ?? requestedCourseId();
+  return signInPath + (id ? '&amp;course=' + id : '');
+}
 const state = {
   boot: null, dashboard: null, roster: null, lecture: null, cases: [], sessions: [],
-  quota: { used: 0, limit: 2 }, selectedCourse: null, filter: 'submitted', busy: false,
+  quota: { used: 0, limit: 2 }, selectedCourse: null, filter: 'actionable', busy: false,
   draft: null, showUnassigned: false,
 };
 let refreshVersion = 0;
@@ -59,6 +67,7 @@ async function request(path, body) {
   }
   if (path === basePath + '/bootstrap' && (!Array.isArray(data.courses) || !data.states ||
     typeof data.csrf !== 'string' || !Object.hasOwn(data, 'user'))) throw unavailable();
+  if (path === basePath + '/bootstrap') resetOnAccountChange(state.boot, data);
   return data;
 }
 const api = (path, body) => request(basePath + path, body);
@@ -106,7 +115,7 @@ function renderLogin(course) {
   setPage(`<section class="panel sign-in">
     ${heading('Google 로그인', '로그인 후 선택한 과목의 신고를 이어서 작성할 수 있습니다.')}
     ${courseContext(course)}
-    <a class="button primary" href="${signInPath}&amp;course=${Number(course.id)}">Google 계정으로 로그인</a>
+    <a class="button primary" href="${signInLink(course)}">Google 계정으로 로그인</a>
   </section>`);
 }
 
@@ -122,7 +131,7 @@ function renderFailure(error) {
     if (course) renderLogin(course);
     else setPage(`<section class="panel sign-in">
       ${heading('유고결석', '로그인하면 신고 내역을 확인할 수 있습니다.')}
-      <a class="button primary" href="${signInPath}">Google 계정으로 로그인</a>
+      <a class="button primary" href="${signInLink()}">Google 계정으로 로그인</a>
     </section>`);
   } else if (error.status === 404) {
     setPage(`<section class="panel sign-in">
@@ -139,7 +148,7 @@ async function refresh() {
   try {
     const boot = await api('/bootstrap');
     if (version !== refreshVersion) return;
-    const requestedCourse = new URLSearchParams(location.search).get('course');
+    const requestedCourse = requestedCourseId();
     const next = { boot, selectedCourse: null, dashboard: null, roster: null, lecture: null,
       cases: [], sessions: [], quota: { used: 0, limit: 2 } };
     if (boot.user?.admin) {
@@ -157,16 +166,21 @@ async function refresh() {
           next.selectedCourse ? api('/admin/lecture?courseId=' + next.selectedCourse) : null,
         ]);
       } else {
-        next.dashboard = await api('/admin/dashboard');
+        next.dashboard = next.selectedCourse
+          ? await api('/admin/dashboard?courseId=' + next.selectedCourse) : { cases: [] };
       }
     } else {
       const courses = studentCourses(boot);
       const remembered = readLastCourse(false);
       const selected = courses.find(course => String(course.id) === requestedCourse)
-        || (!chooseCourse && (courses.find(course => state.boot && !state.boot.user?.admin && course.id === state.selectedCourse)
+        || (!requestedCourse && !chooseCourse && (courses.find(course => state.boot && !state.boot.user?.admin && course.id === state.selectedCourse)
           || courses.find(course => course.id === remembered)));
       next.selectedCourse = selected?.id ?? null;
-      if (boot.user?.profile && !boot.user.profile.retired) {
+      if (boot.user && (!boot.user.profile || boot.user.profile.retired || boot.pendingRejoin)) {
+        location.replace(coursePath(signInPath, next.selectedCourse));
+        return false;
+      }
+      if (boot.user?.profile) {
         const [mine, schedule] = await Promise.all([
           api('/my'),
           next.selectedCourse ? api('/sessions?courseId=' + next.selectedCourse) : null
@@ -189,50 +203,25 @@ async function refresh() {
 }
 
 function render() {
-  const { user, pendingRejoin } = state.boot;
+  const { user } = state.boot;
   const course = state.boot.courses.find(item => item.id === state.selectedCourse);
-  applyCourseTheme(user?.profile?.retired || pendingRejoin ? null : course?.id ?? null);
+  applyCourseTheme(course?.id ?? null);
   const currentPath = !user?.admin && course ? chooserPath + '?course=' + Number(course.id) : chooserPath;
   $('#account').innerHTML = user ? `<div class="account-info"><strong>${escape(user.admin ? '교수자' : user.profile?.name || '학생 계정')}</strong>
     <small>${escape(user.email)}</small></div><button id="logout" type="button">로그아웃</button>`
-    : `<a class="button" href="${signInPath}${course ? '&amp;course=' + Number(course.id) : ''}">로그인</a>`;
-  $('#navigation').innerHTML = `<a href="${user?.admin ? '/#admin' : '/'}">${user?.admin ? '오피스아워 관리' : '오피스아워'}</a>
-    <a href="${currentPath}" ${!settingsPage || !user?.admin ? 'aria-current="page"' : ''}>${user?.admin ? '유고결석 처리' : '유고결석'}</a>
-    ${user?.admin ? `<a href="/absence.html?section=settings" ${settingsPage ? 'aria-current="page"' : ''}>학생·강의 관리</a>` : ''}
-    ${!user?.admin && user?.profile && !user.profile.retired ? '<a href="#my-absences">내 신청</a>' : ''}`;
+    : `<a class="button" href="${signInLink(course)}">로그인</a>`;
+  $('#navigation').innerHTML = user?.admin
+    ? instructorNavigation(course?.id).map(([key,label,href])=>
+      `<a href="${escape(href)}"${key === (settingsPage ? 'students' : 'absence') ? ' aria-current="page"' : ''}>${label}</a>`).join('')
+    : `<a href="${coursePath('/', course?.id)}">오피스아워</a>
+    <a href="${currentPath}" aria-current="page">유고결석</a>
+    ${user?.profile && !user.profile.retired ? '<a href="#my-absences">내 신청</a>' : ''}`;
   if (user?.admin) setPage(settingsPage ? renderSettings() : renderDashboard());
-  else if (user?.profile?.retired) {
-    setPage(`<section class="panel sign-in">${heading('이용 중지된 계정', '교수자 확인 후 새 Google 계정으로 다시 가입해 주세요.')}</section>`);
-  } else if (user?.profile) {
+  else if (user?.profile) {
     setPage(renderStudent(course));
     updateDeadlines();
-  } else if (pendingRejoin) setPage(renderOnboarding(user, pendingRejoin, course));
-  else if (!course) setPage(renderCoursePicker());
-  else if (!user) renderLogin(course);
-  else setPage(renderOnboarding(user, pendingRejoin, course));
-}
-
-function renderOnboarding(user, pending, course) {
-  if (pending) {
-    return `<section class="panel sign-in">
-      ${heading('재가입 승인 대기','교수자가 기존 학번과 새 Google 계정의 연결을 확인하고 있습니다.')}
-      <button id="refresh-view" type="button">승인 상태 새로 확인</button>
-    </section>`;
-  }
-  return `<section class="panel sign-in">
-    ${heading('학생 기본정보 등록','한 번 등록하면 오피스아워와 유고결석에서 같은 학생정보를 사용합니다.')}
-    ${courseContext(course)}
-    <p class="account-line">${escape(user.email)}</p>
-    <form id="onboarding">
-      <label>이름<input name="name" value="${escape(user.name)}" required minlength="2" maxlength="60" autocomplete="name"></label>
-      <label>학과<input name="department" value="${escape(user.department)}" required maxlength="100" placeholder="예: 경영학부"></label>
-      <label>학번<input name="studentNumber" value="${escape(user.studentId)}" required pattern="[0-9]{4,20}" inputmode="numeric" maxlength="20" autocomplete="off">
-        <small>등록된 학번은 교수자가 정정합니다. 이미 등록된 학번은 기존 계정으로 로그인해 주세요.</small>
-      </label>
-      <label class="check"><input name="agreement" type="checkbox" required><span>수업 운영을 위해 이름·학과·학번과 Google 계정 정보를 등록하는 데 동의합니다.</span></label>
-      <button class="primary" type="submit">기본정보 등록</button>
-    </form>
-  </section>`;
+  } else if (course) renderLogin(course);
+  else setPage(renderCoursePicker());
 }
 
 function courseOptions() {
@@ -330,6 +319,7 @@ function renderStudentCase(record) {
 function renderStudent(course) {
   const mine = `<section class="panel" id="my-absences">
       <div class="section-head"><h2>내 신청 <small>${state.cases.length}건</small></h2><button id="refresh-view" type="button">새로고침</button></div>
+      <p class="hint">모든 과목의 신고 내역입니다. 이전 신고의 서류 제출과 결과 확인도 이곳에서 할 수 있습니다.</p>
       <div class="case-list">${state.cases.map(renderStudentCase).join('') || '<p class="empty">접수한 신고가 없습니다.</p>'}</div>
     </section>`;
   if (!course) return renderCoursePicker() + mine;
@@ -429,17 +419,28 @@ function renderAdminCase(record) {
 }
 
 function renderDashboard() {
-  const { cases } = state.dashboard;
-  const visible = cases.filter(record => record.course_id === state.selectedCourse &&
-    (state.filter === 'all' || record.state === state.filter));
-  const filters = [...Object.entries(state.boot.states), ['all', '전체 상태']];
-  return `${heading('유고결석 처리','신고와 제출된 증빙을 확인하고 결과를 기록하세요. 증빙 대기 건은 처리 완료로 마감할 수 있습니다.')}
+  // Use the same cutoff as the professor report, even before the next maintenance tick.
+  const cases = state.dashboard.cases.filter(record => record.course_id === state.selectedCourse).map(record => {
+    if (record.deadline >= state.boot.serverTime) return record;
+    if (record.state === 'pending') return { ...record, state: 'expired' };
+    if (record.state === 'supplement_requested') return { ...record, state: 'supplement_expired' };
+    return record;
+  });
+  const actionable = cases.filter(record => ['submitted','expired','supplement_expired'].includes(record.state));
+  const visible = state.filter === 'actionable' ? actionable :
+    cases.filter(record => state.filter === 'all' || record.state === state.filter);
+  const filters = [['actionable', '처리 필요 (' + actionable.length + ')'], ...Object.entries(state.boot.states), ['all', '전체 상태']];
+  return `${heading('유고결석 처리','처리 필요 목록에는 검토 대기 건과 증빙·보완 제출기한이 지난 미처리 건이 표시됩니다.')}
     <section class="panel">
-      <div class="section-head"><h2>신청 내역</h2><button type="button" id="refresh-view">새로고침</button></div>
+      <div class="section-head"><h2 id="absence-case-list-title" tabindex="-1">신청 내역 <small>${visible.length}건 / 전체 ${cases.length}건</small></h2><button type="button" id="refresh-view">새로고침</button></div>
       <div class="field-grid"><label>과목<select id="course-select">${courseOptions()}</select></label>
       <label>처리 상태<select id="case-filter">${filters.map(([key, label]) => `<option value="${escape(key)}" ${state.filter === key ? 'selected' : ''}>${escape(label)}</option>`).join('')}</select></label></div>
       <div class="case-list">${visible.map(renderAdminCase).join('') || '<p class="empty">선택한 과목과 상태에 해당하는 신고가 없습니다.</p>'}</div>
-    </section>`;
+    </section>
+    <details class="panel" id="absence-report-guide"><summary>교수자 메일 발송 기준</summary>
+      <p>월요일과 금요일 정오(한국 시간)에 처리할 건이 있으면 보냅니다.</p>
+      <p>모든 과목의 검토 대기 건과 증빙·보완 기한이 지난 미처리 건을 과목별로 정리합니다. 처리할 건이 없으면 발송하지 않습니다.</p>
+    </details>`;
 }
 
 function renderRegisteredStudent(student) {
@@ -465,39 +466,23 @@ function renderRegisteredStudent(student) {
 
 function renderLecture() {
   const lecture = state.lecture?.config;
-  if (!lecture) return `<p class="empty">${state.boot.courses.length
-    ? '강의시간을 설정할 과목을 선택해 주세요.'
-    : '먼저 오피스아워에서 과목을 개설해 주세요.'}</p>`;
+  if (!lecture) return '<p class="empty">강의 정보를 확인할 과목을 선택해 주세요.</p>';
   const { startDate, endDate, weekly } = lecture;
-  return `<form id="lecture-form">
-    <div class="field-grid">
-      <label>강의 시작일<input type="date" name="startDate" value="${escape(startDate)}" required></label>
-      <label>강의 종료일<input type="date" name="endDate" value="${escape(endDate)}" required></label>
-    </div>
-    <div class="weekly-table">
-      ${weekly.map(({ day, enabled, start, end }) => `<div class="weekly-row">
-        <label class="check"><input type="checkbox" name="enabled-${day}" ${enabled ? 'checked' : ''}><span>${weekdays[day]}요일</span></label>
-        <label>시작<input type="time" name="start-${day}" aria-label="${weekdays[day]}요일 시작" value="${escape(start)}" required></label>
-        <label>종료<input type="time" name="end-${day}" aria-label="${weekdays[day]}요일 종료" value="${escape(end)}" required></label>
-      </div>`).join('')}
-    </div>
-    <button type="submit" class="primary">강의 시간표 저장</button>
-  </form>
-  <details><summary>특정일 휴강 설정</summary>
-    <form id="closure-form"><div class="field-grid">
-      <label>휴강일<input type="date" name="date" min="${escape(startDate)}" max="${escape(endDate)}" required></label>
-      <label>휴강 사유<input name="reason" minlength="2" maxlength="300" required></label>
-    </div><button type="submit">휴강 등록</button></form>
-    ${state.lecture.exceptions.map(exception => `<div class="exception">
-      <span>${escape(exception.date + ' · ' + exception.reason)}</span><button type="button" data-reopen="${escape(exception.date)}">휴강 해제</button>
-    </div>`).join('')}
-  </details>`;
+  const enabled = weekly.filter(day => day.enabled);
+  const link = coursePath('/?settings=course', state.selectedCourse);
+  const course = state.boot.courses.find(item => item.id === state.selectedCourse);
+  return `<dl class="lecture-summary">
+    <div><dt>강의 기간</dt><dd>${enabled.length ? escape(startDate + ' ~ ' + endDate) : '등록 전'}</dd></div>
+    <div><dt>강의 시간</dt><dd>${enabled.map(({day,start,end})=>escape(weekdays[day]+'요일 '+start+'~'+end)).join('<br>') || '등록 전'}</dd></div>
+    <div><dt>휴강일</dt><dd>${state.lecture.exceptions.map(({date,reason})=>escape(date+' · '+reason)).join('<br>') || '없음'}</dd></div>
+    ${course?.visibleThrough?`<div><dt>학생 공개 기한</dt><dd>${escape(course.visibleThrough)}까지</dd></div>`:''}
+    </dl><a class="button" href="${escape(link)}">개설 교과목 설정</a>`;
 }
 
 function renderSettings() {
-  return `${heading('학생·강의 관리','과목별 학생정보와 유고결석 신고에 사용하는 강의 시간을 관리합니다.')}
-    <section class="panel"><h2 id="lecture-schedule" tabindex="-1">강의 시간표</h2>
-      <p class="hint">저장한 강의 종료 시각부터 유고결석 신고를 마감합니다. 이미 접수된 신고의 수업 시각은 유지됩니다.</p>
+  return `${heading('학생·강의 관리','과목을 고르고 학생 정보와 강의 일정을 확인하세요.')}
+    <section class="panel"><h2 id="lecture-schedule" tabindex="-1">강의 일정</h2>
+      <p class="hint">유고결석 신고는 해당 수업의 종료 시각부터 마감됩니다.</p>
       <label>과목<select id="course-select">${courseOptions()}</select></label>${renderLecture()}
     </section>
     <div id="student-roster">${renderRoster()}</div>`;
@@ -547,6 +532,70 @@ async function toggleRosterScope(button) {
   } finally {
     button.disabled = false;
     state.busy = false;
+  }
+}
+
+const decisionResult = $('#decision-result');
+const acknowledgeDecision = $('#acknowledge-decision');
+
+// Keep the other cases inert until the professor acknowledges this specific result.
+decisionResult.addEventListener('cancel', event => event.preventDefault());
+acknowledgeDecision.addEventListener('click', async () => {
+  acknowledgeDecision.disabled = true;
+  state.busy = true;
+  state.filter = 'actionable';
+  let failed = false;
+  try {
+    await refresh();
+  } catch (error) {
+    failed = true;
+    renderFailure(error);
+  } finally {
+    decisionResult.close();
+    state.busy = false;
+    acknowledgeDecision.disabled = false;
+    $('#decision-result-detail').textContent = '';
+  }
+  if (failed) return notice('처리 결과는 저장됐습니다. 목록을 다시 불러와 주세요.', true);
+  const title = $('#absence-case-list-title');
+  title?.focus({ preventScroll: true });
+  title?.scrollIntoView({ block: 'start' });
+});
+
+function decisionContext(record) {
+  return [
+    record.student.name + ' · ' + record.student.studentNumber,
+    record.courseTitle + ' · ' + dateLabel(record.lecture_date) + ' ' + record.lecture_start + '–' + record.lecture_end
+  ].join('\n');
+}
+
+async function recordDecision(form, button, prompt, resultTitle, input) {
+  if (state.busy || decisionResult.open) return;
+  const version = refreshVersion;
+  const record = state.dashboard?.cases.find(item => item.id === form.dataset.id);
+  if (!record) {
+    notice('신고 내역을 새로 불러온 후 다시 시도해 주세요.', true);
+    return;
+  }
+  if (!confirm(decisionContext(record) + '\n\n' + prompt)) return;
+  state.busy = true;
+  button.disabled = true;
+  notice('');
+  try {
+    const saved = await api('/admin/absences/' + idPath(record.id), { ...input, version: Number(form.dataset.version) });
+    if (version !== refreshVersion) return;
+    const title = $('#decision-result-title');
+    title.textContent = resultTitle;
+    $('#decision-result-detail').textContent = decisionContext(saved);
+    decisionResult.showModal();
+    title.focus();
+  } catch (error) {
+    if (version !== refreshVersion) return;
+    if (error.status === 401) renderFailure(error);
+    notice(error.message, true);
+  } finally {
+    state.busy = false;
+    button.disabled = false;
   }
 }
 
@@ -710,7 +759,11 @@ function saveDraft() {
 document.addEventListener('change', event => {
   const field = event.target;
   if (field.matches('#report-form [name=date]')) updateDeadlines();
-  if (state.busy) return;
+  if (state.busy) {
+    if (field.id === 'course-select') field.value = state.selectedCourse;
+    if (field.id === 'case-filter') field.value = state.filter;
+    return;
+  }
   if (field.id === 'course-select') {
     state.showUnassigned = false;
     state.selectedCourse = Number(field.value);
@@ -767,11 +820,6 @@ document.addEventListener('click', async event => {
   if (button.dataset.approve && confirm('기존 학번과 동일한 학생인지 확인하셨나요? 새 Google 계정에서 같은 학사기록을 사용하게 됩니다.')) {
     return run(button, () => api('/admin/rejoin', { loginId: button.dataset.approve }), '재가입을 승인했습니다.');
   }
-  if (button.dataset.reopen) {
-    return run(button, () => api('/admin/lecture-exception', {
-      courseId: state.selectedCourse, date: button.dataset.reopen, closed: false
-    }), '휴강을 해제했습니다.');
-  }
 });
 
 document.addEventListener('submit', event => {
@@ -781,11 +829,6 @@ document.addEventListener('submit', event => {
   const button = event.submitter;
   if (form.classList.contains('document-upload')) return upload(form, button);
   const values = Object.fromEntries(new FormData(form));
-  if (form.id === 'onboarding') {
-    return run(button, () => api('/onboard', {
-      ...values, courseId: state.selectedCourse, agreement: true, noticeVersion: state.boot.noticeVersion,
-    }), '학생 기본정보 등록 요청을 처리했습니다.');
-  }
   if (form.id === 'report-form') {
     if (!confirm('이 수업 회차의 유고결석을 신고할까요? 접수 후 학생이 신고 내용을 수정하거나 취소할 수 없습니다.')) return;
     return run(button, async () => {
@@ -803,23 +846,15 @@ document.addEventListener('submit', event => {
       form.elements.reason.focus();
       return;
     }
-    if (!confirm(`학생에게 보완요청 메일을 보낼까요?\n\n입력한 사유와 기존 서류 제출기한(${stamp(Number(form.dataset.deadline))})을 안내합니다.`)) return;
-    return run(button, async () => {
-      await api('/admin/absences/' + idPath(form.dataset.id), {
-        version: Number(form.dataset.version), state: 'supplement_requested', reason
-      });
-      if (state.filter !== 'all') state.filter = 'supplement_requested';
-    }, '보완요청을 기록하고 학생 이메일 발송을 예약했습니다.');
+    const prompt = `학생에게 보완요청 메일을 보낼까요? 입력한 사유와 기존 서류 제출기한(${stamp(Number(form.dataset.deadline))})을 안내합니다.`;
+    return recordDecision(form, button, prompt, '보완요청을 저장했습니다.', { state: 'supplement_requested', reason });
   }
   if (form.classList.contains('reply-decision')) {
     const reply = values.reply.trim();
     const prompt = reply
       ? '처리 완료로 기록하고 증빙 제출을 마감할까요? 입력한 답변을 학생에게 이메일로 보내고 내 신청에도 표시합니다.'
       : '처리 완료로 기록하고 증빙 제출을 마감할까요? 학생에게 처리 완료 상태를 이메일로 안내합니다.';
-    if (!confirm(prompt)) return;
-    return run(button, () => api('/admin/absences/' + idPath(form.dataset.id), {
-      version: Number(form.dataset.version), state: 'answered', reply
-    }), '처리 완료를 기록했습니다.');
+    return recordDecision(form, button, prompt, '답변 처리를 저장했습니다.', { state: 'answered', reply });
   }
   if (form.classList.contains('decision')) {
     const status = button?.value;
@@ -834,33 +869,33 @@ document.addEventListener('submit', event => {
     const prompt = status === 'processed'
       ? `공식 출결시스템에 반영하셨나요? 학생에게 반영 완료 메일을 보냅니다.${reply ? ' 입력한 피드백도 함께 전달합니다.' : ''}`
       : status === 'rejected' ? '이 신고를 반려하고 학생에게 결과 메일을 보낼까요?' : '처리 상태를 검토 대기로 되돌릴까요?';
-    if (!confirm(prompt)) return;
-    return run(button, () => api('/admin/absences/' + idPath(form.dataset.id), {
-      version: Number(form.dataset.version), state: status, note,
-      ...(status === 'processed' ? { reply } : {})
-    }), status === 'submitted' ? '검토 대기로 변경했습니다.' : status === 'rejected' ? '반려를 기록했습니다.' : '출결 반영 완료를 기록했습니다.');
+    const resultTitle = {
+      submitted: '검토 대기로 변경했습니다.',
+      rejected: '반려 처리를 저장했습니다.',
+      processed: '출결 반영 완료를 저장했습니다.'
+    }[status];
+    return recordDecision(form, button, prompt, resultTitle, { state: status, note, ...(status === 'processed' ? { reply } : {}) });
   }
   if (form.classList.contains('correct-profile')) {
     return run(button, () => api('/admin/student', { ...values, id: form.dataset.id, action: 'correct' }), '기본정보 정정을 기록했습니다.');
   }
-  if (form.id === 'lecture-form') {
-    return run(button, () => api('/admin/lecture', {
-      courseId: state.selectedCourse, version: state.lecture.config.version,
-      startDate: values.startDate, endDate: values.endDate,
-      weekly: weekdays.map((_, day) => ({
-        day, enabled: Object.hasOwn(values, 'enabled-' + day), start: values['start-' + day], end: values['end-' + day]
-      }))
-    }), '강의 시간표를 저장했습니다.');
-  }
-  if (form.id === 'closure-form') {
-    return run(button, () => api('/admin/lecture-exception', {
-      ...values, courseId: state.selectedCourse, closed: true
-    }), '휴강을 등록했습니다.');
+});
+
+// Check for a login change without replacing the same student's selected PDFs.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.boot?.user) {
+    api('/bootstrap').then(boot => {
+      if (boot.user && !boot.user.admin && (!boot.user.profile || boot.user.profile.retired || boot.pendingRejoin)) {
+        location.replace(coursePath(signInPath, state.selectedCourse));
+      }
+    }).catch(error => notice(error.message, true));
   }
 });
 
 window.addEventListener('pagehide', () => {
   refreshVersion++;
+  decisionResult.close();
+  $('#decision-result-detail').textContent = '';
   if (state.boot?.user) {
     state.boot = null;
     state.dashboard = null;

@@ -183,10 +183,12 @@ export function createAbsenceApi(domain, store, config, readBody, directUploads 
     };
     if (!get && !post) fail(405, 'METHOD', '지원하지 않는 요청입니다.');
     if (route === '/bootstrap' && get) {
+      const profile = user ? domain.profile(user.id) : null;
       return send({
         enabled: true, csrf: session.csrf,
         driveViewer: !!directUploads,
-        user: user ? { id: user.id, email: user.email, admin, profile: domain.profile(user.id), name: user.name, studentId: user.student_id, department: user.department } : null,
+        user: user ? { id: user.id, email: user.email, admin, profile, name: user.name, studentId: user.student_id, department: user.department } : null,
+        profileRequired: Boolean(user && !admin && (!profile || profile.retired)),
         pendingRejoin: user && !admin ? domain.rejoinStatus(user.id) : null,
         courses: store.courses(admin), types: TYPES, states: STATES,
         notice: RESPONSIBILITY, noticeVersion: PRODUCTION_NOTICE_VERSION, serverTime: store.clock(),
@@ -196,6 +198,14 @@ export function createAbsenceApi(domain, store, config, readBody, directUploads 
     if (route.startsWith('/admin/')) {
       if (!admin) fail(403, 'ADMIN_ONLY', '교수자만 접근할 수 있습니다.');
       if (route === '/admin/dashboard' && get) {
+        if (url.searchParams.has('courseId')) {
+          const selected = url.searchParams.get('courseId');
+          if (!/^[1-9]\d*$/.test(selected) || !Number.isSafeInteger(Number(selected))) {
+            fail(400, 'COURSE', '교과목을 선택해 주세요.');
+          }
+          return send({ cases: domain.courseCases(Number(selected)) });
+        }
+        // Older tabs still request the original instructor overview.
         return send({
           cases: domain.adminRows(), students: domain.students(), rejoins: domain.rejoinRequests(),
           mail: domain.mailbox(user.id, true),

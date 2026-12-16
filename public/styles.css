@@ -310,6 +310,40 @@ html{scroll-padding-top:calc(var(--header-height,90px) + 12px)}
 .location-settings h3{margin:0 0 14px}
 .location-settings .hint{margin:0 0 16px;line-height:1.8}
 .location-settings .form-status:empty{display:none}
+#student-registration{max-width:600px;margin:24px auto 48px;scroll-margin-top:calc(var(--header-height,80px) + 12px)}
+#registration-title{font-size:clamp(23px,5vw,30px);line-height:1.3;margin:0 0 10px}
+#registration-account{margin:12px 0 20px;overflow-wrap:anywhere}
+#student-profile-form{display:grid;gap:14px}
+#student-profile-form label{display:block;margin:0}
+#student-profile-form small{margin-top:5px}
+#student-profile-form .registration-agreement{display:flex;align-items:flex-start;gap:10px}
+#student-profile-form .registration-agreement input{width:18px;height:18px;min-height:0;margin:3px 0 0;flex:0 0 18px}
+#registration-status:empty{display:none}
+#course-dialog{width:min(820px,calc(100% - 24px));max-height:90dvh;overflow:auto}
+#course-form :is(#course-lecture-settings,#course-office-settings,#course-management){border-top:1px solid var(--line);margin-top:22px;padding-top:16px}
+.course-settings-note{margin:7px 0 12px;color:var(--muted);font-size:13px;line-height:1.5}
+.course-weekly{display:grid;gap:0;margin-block:8px 16px}
+.course-week-row,.course-holiday{display:grid;grid-template-columns:80px minmax(0,1fr) minmax(0,1fr);gap:8px 12px;align-items:end;border-bottom:1px solid var(--line);padding:8px 0}
+#course-office-weekly .course-week-row{grid-template-columns:80px repeat(3,minmax(0,1fr))}
+.course-week-row label,.course-holiday label{margin:0;min-width:0}
+.course-week-row .course-week-day{align-self:center}
+.course-week-row .course-week-day input{width:auto}
+.course-week-row .course-sequential{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;grid-column:2/-1}
+.course-week-row input,.course-week-row select,.course-holiday input{min-width:0}
+.course-week-off label:not(.course-week-day){opacity:.72}
+.course-holiday{grid-template-columns:minmax(120px,1fr) minmax(0,2fr) auto;margin-bottom:8px}
+#course-add-exception{margin-top:8px}
+.course-save{position:sticky;bottom:-27px;background:var(--white);border-top:1px solid var(--line);padding-block:10px;margin-top:18px}
+#course-status:empty{display:none}
+.header nav [aria-current=page]{font-weight:750;text-decoration:underline;text-underline-offset:5px}
+@media(max-width:550px){
+  #course-dialog{padding:15px}
+  .course-week-row,#course-office-weekly .course-week-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .course-week-row .course-week-day,.course-week-row .course-sequential{grid-column:1/-1}
+  .course-holiday{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+  .course-holiday button{grid-column:1/-1;justify-self:start}
+  .course-save{bottom:-15px}
+}
 .weekly-row select{width:100%;padding:8px;font-size:12px;margin-top:5px}
 @media(max-width:480px){.weekly-row select{padding:7px 4px;font-size:12px}}
 @media(max-width:700px){
@@ -343,4 +377,48 @@ html{scroll-padding-top:calc(var(--header-height,90px) + 12px)}
 [data-course-theme] .course-option[aria-pressed=true] {
   background: var(--mint);
   border-color: var(--green);
+}
+
+/* Instructor appointment list and occasional day controls. */
+#admin .section-title h1{margin:0;font-size:clamp(24px,3.2vw,33px);line-height:1.3}
+#admin-requests>h2{font-size:22px;letter-spacing:-.4px}
+#admin-requests{min-width:0;margin:24px 0 30px}
+.admin-view-switch{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 18px}
+.admin-view-switch button{min-height:42px}
+.admin-view-switch button[aria-pressed=true]{color:var(--ink);background:var(--mint);border-color:var(--green)}
+#admin-day-controls{border-bottom:1px solid var(--line);padding:0 0 16px;margin:0 0 16px;gap:14px}
+#admin-day-controls .hint{margin:4px 0 6px}
+#admin-day-controls #admin-dates{margin-top:6px}
+#export-date{display:inline-flex;align-items:center;justify-content:center;min-height:42px}
+.admin-utilities .export-actions{padding:12px 16px}
+.admin-load-message,.admin-no-requests p{color:var(--muted)}
+.admin-no-requests p{margin-top:4px}
+.request-date-group{margin:22px 0}
+.request-date-heading{display:flex;align-items:baseline;gap:12px;padding:0 0 8px;border-bottom:1px solid var(--line)}
+.request-date-heading h3{font-size:17px;letter-spacing:0}
+.request-date-heading span{color:var(--muted);font-size:13px}
+.admin-request.consultation{margin:0;padding:18px 5px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent}
+.admin-request.consultation.cancelled{border-left:3px solid #d88f79;padding-left:12px}
+.admin-request .consultation-head{gap:8px 18px}
+.admin-request .consultation-head h3{font-size:19px;margin:0 0 4px}
+.request-person,.request-time,.request-body,.request-record,.request-delivery{min-width:0}
+.request-time{display:flex;flex-wrap:wrap;align-items:center;gap:6px;justify-content:flex-end}
+.request-time strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.request-body{margin:12px 0 8px}
+.request-body h4,.request-record h4{font-size:14px;margin:0;color:var(--green)}
+.request-body .record-text,.request-record .record-text{font-size:14px;margin:4px 0 8px}
+.request-body .record-location{margin:5px 0 0}
+.request-record{font-size:14px;margin:10px 0;padding-left:10px;border-left:1px solid var(--line)}
+.request-record p,.request-delivery p{max-width:none;overflow-wrap:anywhere}
+.request-actions{display:flex;justify-content:space-between;align-items:start;gap:10px;flex-wrap:wrap}
+.request-delivery{font-size:12px}
+.request-delivery .secondary{margin-top:8px}
+.admin-day-options{margin-top:14px}
+.admin-mail-log{margin:20px 0 0;padding:14px 0;border-top:1px solid var(--line)}
+.admin-mail-log .hint{margin:8px 0}
+@media(max-width:650px){
+  .admin-view-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .admin-view-switch button{padding:6px;font-size:12px}
+  .request-time{justify-content:flex-start}
+  .admin-request .request-actions .reservation-actions{display:flex;flex-direction:row;flex-wrap:wrap}
 }

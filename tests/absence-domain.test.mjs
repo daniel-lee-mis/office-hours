@@ -43,6 +43,21 @@ test('production starts without test users or reportable dates and accepts a leg
   assert.equal(domain.sessions(1).length>0,true);
 });
 
+test('student registration and profile correction require single-line identity fields',t=>{
+  const {domain}=fixture(t);
+  const student=domain.authenticateGoogle('identity-one','first@example.invalid');
+  assert.throws(()=>domain.onboard(student,{...register(),name:'첫 줄\n둘째 줄'}),{code:'FIELDS'});
+  assert.throws(()=>domain.onboard(student,{...register(),department:'첫 줄\r둘째 줄'}),{code:'FIELDS'});
+  const details={...register(),name:'  김'.padEnd(62,'김')+' ',department:' '+'학'.repeat(100)+' '};
+  assert.equal(domain.onboard(student,details).pending,false);
+  assert.equal(domain.profile(student).name,details.name.trim());
+  assert.equal(domain.profile(student).department,details.department.trim());
+  assert.throws(()=>domain.manageStudent('instructor',student,{
+    ...register(),action:'correct',name:'첫 줄\n둘째 줄',reason:'검증용 이유',
+  }),{code:'FIELDS'});
+  assert.equal(domain.profile(student).name,details.name.trim());
+});
+
 test('professor-approved replacement has the same absence history and the old session stays revoked',t=>{
   const {domain,store,open,report}=fixture(t);
   open();

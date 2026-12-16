@@ -6,7 +6,7 @@ import { cleanFields, cleanPhone, fail, kstDate } from './rules.mjs';
 import { DEFAULT_WEEKLY, FLEX_WEEKLY, CONSULTATION_DURATIONS, availableAppointments, minutes, timeString, WEEKDAYS, calendarDate, weekdayOf, makeSlots, validateWeekly, horizon, bookingCutoff, bookingCutoffLabel, scheduleCutoff, cutoffLabel } from './schedule.mjs';
 import {exportMarkdown} from './markdown.mjs';
 import {topics,defaultGuidance,validateGuidance} from './guidance.mjs';
-import {TERMS,validateCourse,inTerm,courseLabel,lastCourseMonth} from './courses.mjs';
+import {validateCourse,inTerm,courseLabel,lastCourseMonth,courseCalendar} from './courses.mjs';
 import {digestSchema,recordBookingEvent} from './digest.mjs';
 
 export const token = () => randomBytes(32).toString('base64url');
@@ -133,14 +133,23 @@ export class Store {
   course(id=1) {
     const row=this.db.prepare('SELECT * FROM courses WHERE id=?').get(Number(id));
     if(!row)fail(404,'COURSE_NOT_FOUND','교과목을 선택해 주세요.');
-    const months=JSON.parse(row.months);
-    const endMonth=lastCourseMonth({...row,months});
-    const expired=kstDate(this.clock()).slice(0,7)>endMonth;
-    return {...row,active:!!row.active,months,label:courseLabel(row),endMonth,expired,archived:expired||!!row.archived};
+    const course={...row,active:!!row.active,months:JSON.parse(row.months),label:courseLabel(row)};
+    const exists=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    const lecture=exists.get('proto_lectures')
+      ?this.db.prepare('SELECT start_date,end_date FROM proto_lectures WHERE course_id=?').get(row.id)
+      :null;
+    const calendar=courseCalendar(course,lecture);
+    const expired=kstDate(this.clock())>calendar.visibleThrough;
+    return {...course,...calendar,endMonth:lastCourseMonth(course),expired,archived:expired||!!row.archived};
   }
   courses(admin=false) {return this.db.prepare('SELECT id FROM courses'+(admin?'':' WHERE active=1')+' ORDER BY year DESC,id').all().map(r=>this.course(r.id)).filter(c=>admin||!c.archived);}
   courseHistory(id) {
-    return this.db.prepare("SELECT COUNT(*) AS total,COUNT(CASE WHEN state='active' AND date>=? THEN 1 END) AS upcoming FROM bookings WHERE course_id=?").get(kstDate(this.clock()),id);
+    const history=this.db.prepare("SELECT COUNT(*) AS total,COUNT(CASE WHEN state='active' AND date>=? THEN 1 END) AS upcoming FROM bookings WHERE course_id=?").get(kstDate(this.clock()),id);
+    // The absence and roster tables are optional in booking-only installations.
+    const tableExists=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    const hasAbsences=!!(tableExists.get('proto_absences')&&this.db.prepare('SELECT 1 FROM proto_absences WHERE course_id=? LIMIT 1').get(id));
+    const termLocked=!!(history.total||hasAbsences||(tableExists.get('proto_student_courses')&&this.db.prepare('SELECT 1 FROM proto_student_courses WHERE course_id=? LIMIT 1').get(id)));
+    return {...history,hasAbsences,termLocked};
   }
   manageCourse(actor,id,input,config={}) {
     return this.tx(()=>{
@@ -167,11 +176,14 @@ export class Store {
     });
   }
   pools(){return this.db.prepare('SELECT id,name,version FROM office_pools ORDER BY id').all();}
-  saveCourse(actor,input){
+  saveCourse(actor,input,{afterSave}={}){
     const c=validateCourse(input);
     return this.tx(()=>{
       let old=input.id?this.course(input.id):null;
       if(old&&old.version!==input.version)fail(409,'STALE_COURSE','과목 설정이 변경되었습니다. 다시 확인해 주세요.');
+      if(old&&(old.year!==c.year||old.term!==c.term)){
+        if(this.courseHistory(old.id).termLocked)fail(409,'COURSE_TERM_LOCKED','예약·유고결석 이력이나 등록 학생이 있는 과목은 개설 연도와 학기를 바꿀 수 없습니다. 다른 학기는 새 과목으로 개설해 주세요.');
+      }
       let poolId=Number(input.poolId);
       if(!poolId){const base=old?this.settings(old.pool_id).weekly:FLEX_WEEKLY;poolId=Number(this.db.prepare('INSERT INTO office_pools(name,weekly) VALUES(?,?)').run(c.title+' 시간표',JSON.stringify(base)).lastInsertRowid);}
       if(!this.db.prepare('SELECT id FROM office_pools WHERE id=?').get(poolId))fail(400,'INVALID_POOL','시간표 그룹을 선택해 주세요.');
@@ -179,20 +191,22 @@ export class Store {
       let id=old?.id;
       if(old)this.db.prepare('UPDATE courses SET title=?,year=?,term=?,months=?,active=?,pool_id=?,version=version+1 WHERE id=?').run(c.title,c.year,c.term,JSON.stringify(c.months),c.active?1:0,poolId,id);
       else id=Number(this.db.prepare('INSERT INTO courses(title,year,term,months,active,pool_id) VALUES(?,?,?,?,?,?)').run(c.title,c.year,c.term,JSON.stringify(c.months),c.active?1:0,poolId).lastInsertRowid);
+      afterSave?.(id);
       this.log(actor,'course_saved');return this.course(id);
     });
   }
   settings(poolId=1) {const row=this.db.prepare('SELECT * FROM office_pools WHERE id=?').get(poolId);if(!row)fail(404,'INVALID_POOL','시간표 그룹이 없습니다.');return {poolId:row.id,name:row.name,weekly:JSON.parse(row.weekly),location:row.location||this.location,version:row.version};}
-  saveSettings(actor,input,poolId=1) {
+  saveSettings(actor,input,poolId=1,{insideTransaction=false}={}) {
     const weekly=validateWeekly(input.weekly);
-    return this.tx(()=>{
+    const save=()=>{
       const current=this.settings(poolId);
       if(input.version!==current.version)fail(409,'STALE_SETTINGS','다른 창에서 설정이 변경되었습니다. 새로고침 후 다시 저장해 주세요.');
       const location=input.location===undefined?current.location:input.location;
       if(typeof location!=='string'||location.trim().length>300||/[\u0000-\u001f\u007f]/.test(location))fail(400,'INVALID_LOCATION','장소는 300자 이내의 한 줄로 입력해 주세요.');
       this.db.prepare('UPDATE office_pools SET weekly=?,location=?,version=version+1 WHERE id=?').run(JSON.stringify(weekly),location.trim(),poolId);
       this.log(actor,'schedule_updated');return this.settings(poolId);
-    });
+    };
+    return insideTransaction?save():this.tx(save);
   }
   schedule(date,poolId=1) {
     const saved=this.db.prepare('SELECT rule FROM pool_date_schedules WHERE pool_id=? AND date=?').get(poolId,date);
@@ -229,7 +243,11 @@ export class Store {
   }
   slots(date,poolId=1) {const rule=this.schedule(date,poolId);return rule?makeSlots(rule):[];}
   deadline(date,poolId=1) {return scheduleCutoff(date,this.schedule(date,poolId));}
-  dates(courseId=1) {const c=this.course(courseId);return horizon(this.clock()).filter(date=>c.active&&!c.archived&&inTerm(date,c)&&this.schedule(date,c.pool_id)?.enabled);}
+  dates(courseId=1) {
+    const course=this.course(courseId);
+    if(!course.active||course.archived)return [];
+    return horizon(this.clock()).filter(date=>inTerm(date,course)&&this.schedule(date,course.pool_id)?.enabled);
+  }
   requireBookingDate(date,courseId,existing=false) {
     if(!calendarDate(date)||(!existing&&!this.dates(courseId).includes(date)))fail(400,'INVALID_DATE','해당 과목의 개설 기간과 운영 날짜를 선택해 주세요.');
   }
@@ -516,6 +534,17 @@ export class Store {
       return this.view(moved);
     });
   }
+  adminBookingView(booking) {
+    return {...this.view(booking),isSample:this.isSample(booking),email:booking.email,
+      feedback:this.feedback(booking.id),calendar:this.db.prepare('SELECT state,error,event_id FROM calendar_sync WHERE booking_id=?').get(booking.id)||null};
+  }
+  adminOverview(courseId) {
+    this.course(courseId);
+    const bookings=this.db.prepare(`SELECT b.*,u.email FROM bookings b JOIN users u ON b.user_id=u.id
+      WHERE b.course_id=? AND (b.state='active' OR b.cancelled_by!='')
+      ORDER BY b.date,b.state,b.rank,b.id`).all(courseId);
+    return {bookings:bookings.map(booking=>this.adminBookingView(booking))};
+  }
   adminData(date,courseId=1) {
     if (!calendarDate(date)) fail(400,'INVALID_DATE','올바른 날짜를 선택해 주세요.');
     const poolId=this.course(courseId).pool_id;
@@ -523,7 +552,7 @@ export class Store {
     const mail=this.db.prepare("SELECT o.id,o.booking_id,o.kind,o.state,o.attempts,o.updated,o.error,o.receipt FROM outbox o JOIN bookings b ON b.id=o.booking_id WHERE b.date=? AND b.course_id=? AND (b.state='active' OR b.cancelled_by!='') ORDER BY o.id DESC LIMIT 100").all(date,courseId);
     const day=this.db.prepare('SELECT closed,reason FROM pool_days WHERE pool_id=? AND date=?').get(poolId,date);
     const operatingClosed=!!day?.closed,canReopen=this.clock()<=this.deadline(date,poolId);
-    return {bookings:bookings.map(b=>({...this.view(b),fixedSlot:!!b.fixed_slot,contactPhone:b.contact_phone,isSample:this.isSample(b),email:b.email,feedback:this.feedback(b.id),calendar:this.db.prepare('SELECT state,error,event_id FROM calendar_sync WHERE booking_id=?').get(b.id)||null})),mail,
+    return {bookings:bookings.map(booking=>this.adminBookingView(booking)),mail,
       closureReason:operatingClosed?day.reason:'',
       operatingClosed,canAssign:!operatingClosed&&canReopen&&this.dates(courseId).includes(date),
       canSetDay:!this.course(courseId).archived&&horizon(this.clock()).includes(date),canReopen};
@@ -583,13 +612,13 @@ export class Store {
   setDay(actor,date,closed,reason = '',courseId=1) {
     const course=this.course(courseId),poolId=course.pool_id;
     if(course.archived)fail(409,'COURSE_ARCHIVED','보존 과목의 운영 일정을 변경할 수 없습니다.');
-    if (!calendarDate(date) || date<new Date(this.clock()+9*3600000).toISOString().slice(0,10) || !inTerm(date,this.course(courseId)) || !this.schedule(date,poolId)?.enabled) fail(400,'INVALID_DATE','예약 가능한 운영 날짜를 선택해 주세요.');
+    if (!calendarDate(date) || date<kstDate(this.clock()) || !inTerm(date,course) || !this.schedule(date,poolId)?.enabled) fail(400,'INVALID_DATE','예약 가능한 운영 날짜를 선택해 주세요.');
     if (typeof closed !== 'boolean' || typeof reason !== 'string' || reason.trim().length > 300) fail(400,'INVALID_FIELDS','운영 상태와 사유를 확인해 주세요.');
     if (!closed) this.requireOpen(date,courseId,poolId,true);
     return this.tx(() => {
       this.db.prepare('INSERT INTO pool_days VALUES(?,?,?,?) ON CONFLICT(pool_id,date) DO UPDATE SET closed=excluded.closed,reason=excluded.reason').run(poolId,date,closed?1:0,closed?reason.trim():'');
       if (closed) {
-        const active = this.db.prepare("SELECT id,date,pool_id,rank FROM bookings WHERE pool_id=? AND date=? AND state='active'").all(poolId,date);
+        const active = this.db.prepare("SELECT id,date,pool_id,rank,start_time,duration_minutes FROM bookings WHERE pool_id=? AND date=? AND state='active'").all(poolId,date);
         for (const b of active) {
           this.db.prepare("UPDATE bookings SET state='cancelled',rank=NULL,version=version+1,updated=? WHERE id=?").run(this.clock(),b.id);
           this.db.prepare('UPDATE bookings SET cancellation_reason=?,cancelled_by=? WHERE id=?').run(reason.trim()||'특정일 미운영',actor,b.id);

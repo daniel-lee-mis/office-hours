@@ -70,6 +70,16 @@ test('shared courses and separate schedules both protect overlapping intervals',
   assert.throws(()=>book('c','12:00',30,{courseId:other.id}),e=>e.code==='SLOT_UNAVAILABLE');
   book('b','12:45',15,{courseId:shared.id});
 });
+test('closing a shared day preserves each cancelled appointment interval in booking history',t=>{
+  const {s,book}=fixture(t);
+  const shared=s.saveCourse('prof',{title:'MIS',year:2026,term:'fall',poolId:1,active:true});
+  const first=book('a','12:00',45),last=book('b','12:45',15,{courseId:shared.id});
+  s.setDay('prof',date,true,'미운영',shared.id);
+  const cancelled=s.db.prepare("SELECT booking_id,previous_slot FROM booking_events WHERE kind='day_cancelled' ORDER BY booking_id").all();
+  assert.deepEqual(cancelled.map(row=>[row.booking_id,row.previous_slot]),[
+    [first.id,date+' 12:00~12:45'],[last.id,date+' 12:45~13:00'],
+  ]);
+});
 test('request replay includes start and duration and does not duplicate a reservation',t=>{
   const {s,book}=fixture(t),a=book('a','12:30',30);
   assert.equal(book('a','12:30',30).id,a.id);

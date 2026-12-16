@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Store} from '../src/database.mjs';
+import {AbsenceDomain} from '../src/absence-domain.mjs';
 import {inTerm,validateCourse} from '../src/courses.mjs';
 import {CalendarWorker,CalendarError} from '../src/calendar.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -11,6 +12,48 @@ const fields={date:'2026-11-12',studentId:'202600001',name:'테스트',contactPh
 function setup(t){let now=BASE;const s=new Store(':memory:',{clock:()=>now});t.after(()=>s.close());for(const u of ['a','b','c','d','e'])s.upsertIdentity(u,u+'@example.invalid');return {s,time:v=>now=v};}
 const course=(s,poolId=1)=>s.saveCourse('admin',{title:'MIS개론',year:2026,term:'fall',active:true,poolId});
 const book=(s,u='a',courseId=1)=>s.create(u,{...fields,courseId,studentId:'20260000'+u},'test-booking-key-'+u+'-'+courseId);
+function assertTermLocked(s,id=1){
+ const saved=s.course(id);
+ assert.equal(s.courseHistory(id).termLocked,true);
+ for(const change of [{year:saved.year+1},{term:'spring'}]){
+   assert.throws(()=>s.saveCourse('prof',{...saved,poolId:saved.pool_id,...change}),
+     {status:409,code:'COURSE_TERM_LOCKED',message:/새 과목/});
+ }
+ assert.deepEqual(s.course(id),saved);
+}
+test('booking history protects the term even after cancellation and without absence tables',t=>{
+ const {s}=setup(t);
+ const booking=book(s);
+ assertTermLocked(s);
+ s.cancel('a',booking.id,booking.version);
+ assertTermLocked(s);
+ const edited=s.saveCourse('prof',{...s.course(),poolId:1,title:'수정된 과목',active:false});
+ assert.equal(edited.title,'수정된 과목');
+ assert.equal(edited.active,false);
+});
+test('an empty course can change term, and custom months stay editable even after booking',t=>{
+ const {s}=setup(t);
+ assert.equal(s.courseHistory(1).termLocked,false);
+ const edited=s.saveCourse('prof',{...s.course(),poolId:1,year:2027,term:'spring'});
+ assert.equal(edited.year,2027);
+ assert.equal(edited.term,'spring');
+ const custom=s.saveCourse('prof',{...edited,poolId:1,year:2026,term:'custom',months:[11]});
+ book(s);
+ assert.deepEqual(s.saveCourse('prof',{...custom,poolId:1,months:[11,12]}).months,[11,12]);
+});
+for(const source of ['absence report','explicit membership']){
+ test(source+' alone protects the term only for the associated course',t=>{
+   const {s}=setup(t),domain=new AbsenceDomain(s);
+   const student=domain.authenticateGoogle('student','test@example.invalid');
+   domain.onboard(student,{studentNumber:'20260001',name:'가상 학생',department:'테스트',agreement:true,
+     ...(source==='explicit membership'?{courseId:1}:{})});
+   if(source==='absence report')domain.report(student,{courseId:1,date:fields.date,category:'other',reason:'가상 사유',responsibility:true,privacy:true});
+   assertTermLocked(s);
+   assert.equal(s.courseHistory(1).hasAbsences,source==='absence report');
+   const other=course(s);
+   assert.equal(s.saveCourse('prof',{...other,poolId:1,year:2027}).year,2027);
+ });
+}
 test('archive follows the end of the last month in Korea, including winter rollover and custom gaps',t=>{
  const {s,time}=setup(t);
  const winter=s.saveCourse('prof',{title:'겨울',year:2026,term:'winter',active:true,poolId:1});
@@ -21,6 +64,68 @@ test('archive follows the end of the last month in Korea, including winter rollo
  time(Date.parse('2027-02-01T00:00:00+09:00'));assert.deepEqual(s.courses(),[]);
  assert.ok(s.courses(true).every(c=>c.archived));
 });
+test('the final lecture week remains visible through Sunday in Korea and archives on Monday',async t=>{
+ const {s,time}=setup(t),domain=new AbsenceDomain(s,{files:{async put(){return 'test-file';}}});
+ const winter=s.saveCourse('prof',{title:'MIS개론',year:2026,term:'winter',active:true,poolId:1});
+ const weekly=Array.from({length:7},(_,day)=>({day,enabled:day>=1&&day<=5,start:'09:00',end:'11:50'}));
+ domain.saveLecture('prof',winter.id,{version:0,startDate:'2026-12-22',endDate:'2027-01-13',weekly});
+ const saved=s.course(winter.id);
+ assert.equal(saved.lectureEndDate,'2027-01-13');
+ assert.equal(saved.visibleThrough,'2027-01-17');
+ assert.equal(inTerm('2026-12-21',saved),false);
+ assert.equal(inTerm('2026-12-22',saved),true);
+ assert.equal(inTerm('2027-01-14',saved),false);
+ time(Date.parse('2027-01-04T09:00:00+09:00'));
+ assert.equal(s.dates(winter.id).includes('2027-01-14'),false);
+ const student=domain.authenticateGoogle('student','student@example.invalid');
+ domain.onboard(student,{studentNumber:'202700001',name:'학생 이름',department:'경영학과',courseId:winter.id,agreement:true});
+ time(Date.parse('2027-01-13T11:49:59+09:00'));
+ const request=domain.report(student,{courseId:winter.id,date:'2027-01-13',category:'other',reason:'테스트 결석 사유',privacy:true,responsibility:true});
+ assert.equal(request.end,'11:50');
+ time(Date.parse('2027-01-13T11:50:00+09:00'));
+ assert.ok(!domain.sessions(winter.id).length);
+ time(Date.parse('2027-01-17T23:59:59+09:00'));
+ assert.ok(s.courses().some(c=>c.id===winter.id));
+ time(Date.parse('2027-01-18T00:00:00+09:00'));
+ assert.ok(!s.courses().some(c=>c.id===winter.id));
+ assert.equal(s.courses(true).find(c=>c.id===winter.id).archived,true);
+ assert.equal(domain.courseCases(winter.id)[0].id,request.id);
+ assert.equal(domain.ownRows(student)[0].id,request.id);
+ const {testPDF}=await import('../prototype/domain.mjs');
+ await domain.submit(student,request.id,{version:request.version,files:[{
+   name:'test.pdf',kind:'application',base64:testPDF().toString('base64')
+ }]});
+ assert.equal(domain.ownRows(student)[0].state,'submitted');
+});
+
+test('holiday exceptions do not shorten the configured final week',t=>{
+ const {s,time}=setup(t),domain=new AbsenceDomain(s);
+ const c=course(s,0);
+ const weekly=Array.from({length:7},(_,day)=>({day,enabled:day===1,start:'09:00',end:'11:50'}));
+ domain.saveLecture('prof',c.id,{version:0,startDate:'2026-11-09',endDate:'2026-11-16',weekly});
+ time(Date.parse('2026-11-06T09:00:00+09:00'));
+ assert.equal(s.course(c.id).visibleThrough,'2026-11-22');
+ domain.closeLecture('prof',c.id,{date:'2026-11-16',closed:true,reason:'수업 없음'});
+ assert.equal(s.course(c.id).visibleThrough,'2026-11-22');
+ const cancelledMeeting=domain.sessions(c.id).find(meeting=>meeting.date==='2026-11-16');
+ assert.equal(cancelledMeeting.closed,true);
+ assert.equal(cancelledMeeting.closedReason,'수업 없음');
+ domain.closeLecture('prof',c.id,{date:'2026-11-09',closed:true,reason:'수업 없음'});
+ assert.equal(s.course(c.id).visibleThrough,'2026-11-22');
+ assert.equal(s.course(c.id).archived,false);
+});
+
+test('explicit course dates do not open gaps between selected months',t=>{
+ const {s}=setup(t),domain=new AbsenceDomain(s);
+ const c=s.saveCourse('prof',{title:'특강',year:2027,term:'custom',months:[3,5],active:true,poolId:1});
+ const weekly=Array.from({length:7},(_,day)=>({day,enabled:day===4,start:'09:00',end:'11:50'}));
+ domain.saveLecture('prof',c.id,{version:0,startDate:'2027-03-04',endDate:'2027-05-28',weekly});
+ const saved=s.course(c.id);
+ assert.equal(saved.lectureEndDate,'2027-05-28');
+ assert.equal(inTerm('2027-04-15',saved),false);
+ assert.equal(inTerm('2027-05-13',saved),true);
+});
+
 test('manual archive preserves history, restore reopens the course, purge protects upcoming bookings and outstanding notifications',t=>{
  const {s}=setup(t),c=course(s),b=book(s,'a',c.id);
  const manage=(action,config={})=>s.manageCourse('prof',c.id,{action,version:s.course(c.id).version,historyCount:1},config);

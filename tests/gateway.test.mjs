@@ -10,6 +10,7 @@ test('fixed backend takes priority when healthy and a failed write is never repl
     const r=res();
     await forward({url:'/api/bookings',method:'POST',headers:{},body:{}},r,{...env,BACKEND_FIXED_ORIGIN:fixed},async(url,opts)=>{
       if(String(url)===fixed+'/healthz')return Response.json({ok:healthy});
+      if(String(url)===env.BACKEND_ORIGIN+'/healthz')return Response.json({ok:true});
       writes.push(new URL(url).origin);
       throw Error('connection lost');
     });
@@ -79,4 +80,124 @@ test('only an absence chunk route permits a 512 KiB encoded PDF slice',async()=>
    await forward({url:target,method:'POST',headers:{},body:payload},blocked,env,async()=>assert.fail('oversized request forwarded'));
    assert.equal(blocked.statusCode,413);
  }
+});
+
+test('false-negative fixed health probe and an expired fallback still permit one attempt on fixed',async()=>{
+  const fixed='https://fixed-recovery.example:8443';
+  const fallback='https://expired-quick-tunnel.example';
+  const requests=[];
+  const request=async(url,options)=>{
+    requests.push([String(url),options.method??'GET']);
+    if(String(url)===fixed+'/healthz')throw new DOMException('probe missed its deadline','TimeoutError');
+    if(String(url)===fallback+'/healthz')return new Response('<html>tunnel gone</html>',{status:503});
+    assert.equal(String(url),fixed+'/api/bookings');
+    return Response.json({booked:true});
+  };
+  const config={...env,BACKEND_ORIGIN:fallback,BACKEND_FIXED_ORIGIN:fixed};
+  for(let i=0;i<2;i++){
+    const r=res();
+    await forward({url:'/api/bookings',method:'POST',headers:{},body:{}},r,config,request);
+    assert.equal(r.statusCode,200);
+    assert.deepEqual(JSON.parse(r.body),{booked:true});
+  }
+  assert.deepEqual(requests,[
+    [fixed+'/healthz','GET'],
+    [fallback+'/healthz','GET'],
+    [fixed+'/api/bookings','POST'],
+    [fixed+'/api/bookings','POST'],
+  ]);
+});
+
+test('an unsuccessful API request invalidates a previously verified fallback route',async()=>{
+  const fixed='https://fixed-recheck.example:8443';
+  const fallback='https://backup-recheck.example';
+  let fixedHealthy=false;
+  const requests=[];
+  const request=async(url,options)=>{
+    requests.push([String(url),options.method??'GET']);
+    if(String(url)===fixed+'/healthz')return Response.json({ok:fixedHealthy});
+    if(String(url)===fallback+'/healthz')return Response.json({ok:true});
+    if(String(url)===fallback+'/api/bookings')return new Response('<html>tunnel reset</html>',{status:502});
+    assert.equal(String(url),fixed+'/api/bookings');
+    return Response.json({booked:true});
+  };
+  const config={...env,BACKEND_ORIGIN:fallback,BACKEND_FIXED_ORIGIN:fixed};
+  const req={url:'/api/bookings',method:'POST',headers:{},body:{}};
+  const first=res();
+  await forward(req,first,config,request);
+  assert.equal(first.statusCode,502);
+  fixedHealthy=true;
+  const second=res();
+  await forward(req,second,config,request);
+  assert.equal(second.statusCode,200);
+  assert.deepEqual(requests,[
+    [fixed+'/healthz','GET'],
+    [fallback+'/healthz','GET'],
+    [fallback+'/api/bookings','POST'],
+    [fixed+'/healthz','GET'],
+    [fixed+'/api/bookings','POST'],
+  ]);
+});
+
+test('fallback health is checked again after five seconds without waiting a minute',async t=>{
+  t.mock.method(Date,'now',()=>now);
+  let now=3_000;
+  const fixed='https://fixed-quick-recheck.example:8443';
+  const fallback='https://fallback-quick-recheck.example';
+  const probes=[];
+  const apis=[];
+  const request=async url=>{
+    const target=new URL(url);
+    if(target.pathname==='/healthz'){
+      probes.push(target.origin);
+      return Response.json({ok:target.origin===fallback||now>=8_001});
+    }
+    apis.push(target.origin);
+    return Response.json({ok:true});
+  };
+  const config={...env,BACKEND_ORIGIN:fallback,BACKEND_FIXED_ORIGIN:fixed};
+  for(const time of [3_000,7_999,8_001]){
+    now=time;
+    const r=res();
+    await forward({url:'/api/bootstrap',method:'GET',headers:{}},r,config,request);
+    assert.equal(r.statusCode,200);
+  }
+  assert.deepEqual(probes,[fixed,fallback,fixed]);
+  assert.deepEqual(apis,[fallback,fallback,fixed]);
+});
+
+test('equivalent fixed and fallback origins skip health checks and keep all POST data',async()=>{
+  const fixed='https://same-backend.example:8443';
+  const r=res();
+  let calls=0;
+  await forward({url:'/api/bookings',method:'POST',headers:{'idempotency-key':'client-id'},body:{courseId:3}},r,{...env,BACKEND_ORIGIN:fixed+'/',BACKEND_FIXED_ORIGIN:fixed},async(url,options)=>{
+    calls++;
+    assert.equal(url.href,fixed+'/api/bookings');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['idempotency-key'],'client-id');
+    assert.deepEqual(JSON.parse(options.body),{courseId:3});
+    return Response.json({ok:true});
+  });
+  assert.equal(calls,1);
+  assert.equal(r.statusCode,200);
+});
+
+test('concurrent requests during a cold start share the distinct-origin probes',async()=>{
+  const fixed='https://fixed-concurrent.example:8443';
+  const config={...env,BACKEND_FIXED_ORIGIN:fixed};
+  let probes=0;
+  let apiCalls=0;
+  const request=async url=>{
+    if(String(url)===fixed+'/healthz')probes++;
+    else{
+      assert.equal(String(url),fixed+'/api/bootstrap');
+      apiCalls++;
+    }
+    return Response.json({ok:true});
+  };
+  const responses=[res(),res()];
+  await Promise.all(responses.map(r=>forward({url:'/api/bootstrap',method:'GET',headers:{}},r,config,request)));
+  assert.deepEqual(responses.map(r=>r.statusCode),[200,200]);
+  assert.equal(probes,1);
+  assert.equal(apiCalls,2);
 });

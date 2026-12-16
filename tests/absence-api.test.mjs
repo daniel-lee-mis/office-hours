@@ -115,12 +115,145 @@ async function report(client) {
   return response.data.case;
 }
 
+test('unified course settings save lecture, holidays and office hours together and use the lecture end for intake', async t => {
+  const { client, store, absence, setTime } = await fixture(t);
+  const student = client(), instructor = client();
+  await onboard(student, 'course-settings-student', '2026777777');
+  assert.equal((await instructor.login('professor', 'professor@example.test')).status, 200);
+  const endpoint = '/api/admin/courses';
+  assert.equal((await student.call(endpoint)).status, 403);
+  const saved = await instructor.call(endpoint);
+  const lecture = { ...absence.lectureConfig(1), startDate:'2026-11-01',endDate:'2026-12-13',
+    weekly:Array.from({length:7},(_,day)=>({day,enabled:day===4,start:'09:00',end:'11:50'})) };
+  const course = { title:'가상 통합 교과목', year:2026, term:'fall', active:true, poolId:0, lecture,
+    lectureExceptions:[{date:'2026-12-03',reason:'가상 행사'}], officeHours:{weekly:saved.data.pools[0].officeHours.weekly,location:'가상 상담 장소'} };
+  const created = await instructor.call(endpoint, course);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const first=created.data.course;
+  assert.equal(first.lecture.version,1);
+  assert.equal(first.officeHours.location,'가상 상담 장소');
+  assert.deepEqual(first.lectureExceptions,course.lectureExceptions);
+  assert.equal((await instructor.call(endpoint)).data.courses.find(c=>c.id===first.id).lecture.version,1);
+  const {weekly,location,version}=first.officeHours;
+  const edit={...course,id:first.id,version:first.version,poolId:first.pool_id,lecture:first.lecture,officeHours:{weekly,location,version}};
+  const rename = await instructor.call(endpoint,{...edit,title:'이름만 바꾼 과목'});
+  assert.equal(rename.status,200,JSON.stringify(rename.data));
+  assert.equal(rename.data.course.lecture.version,1,'rename bumped lecture version');
+  assert.equal(rename.data.course.officeHours.version,first.officeHours.version,'rename bumped office-hour version');
+  const stale=await instructor.call(endpoint,{...edit,version:rename.data.course.version,lecture:{...first.lecture,version:0},lectureExceptions:[]});
+  assert.equal(stale.data.error.code,'STALE');
+  assert.equal(store.course(first.id).title,'이름만 바꾼 과목');
+  assert.deepEqual(absence.lectureExceptions(first.id).map(row=>({...row})),course.lectureExceptions);
+  const invalid = await instructor.call(endpoint,{...edit,version:rename.data.course.version,title:'저장되면 안 되는 이름',
+    lecture:{...first.lecture,endDate:'2026-12-05'},officeHours:{...edit.officeHours,location:'x'.repeat(301)}});
+  assert.equal(invalid.data.error.code,'INVALID_LOCATION');
+  assert.equal(absence.lectureConfig(first.id).endDate,'2026-12-13');
+  assert.equal(absence.lectureConfig(first.id).version,1);
+  assert.equal(store.course(first.id).title,'이름만 바꾼 과목');
+  const originalCount=store.courses(true).length, originalPools=store.pools().length;
+  const brokenCreate=await instructor.call(endpoint,{...course,lecture:{...lecture,endDate:'2027-01-01'}});
+  assert.equal(brokenCreate.data.error.code,'LECTURE_DATES');
+  assert.equal(store.courses(true).length,originalCount);
+  assert.equal(store.pools().length,originalPools);
+  const changeHoliday=await instructor.call(prefix+'/admin/lecture-exception',{courseId:first.id,date:'2026-12-03',closed:true,reason:'사유 변경'});
+  assert.equal(changeHoliday.status,200);
+  const staleHoliday=await instructor.call(endpoint,{...edit,version:rename.data.course.version,lectureExceptions:[]});
+  assert.equal(staleHoliday.data.error.code,'STALE');
+  assert.equal(absence.lectureExceptions(first.id)[0].reason,'사유 변경');
+  const booking = await student.call('/api/bookings',{
+    courseId:first.id,date:'2026-12-10',studentId:'2026777777',name:'가상 학생',department:'가상 학과',
+    contactPhone:'010-0000-0000',topic:'수업 관련',question:'범위 확인',agreement:true,
+  },{'Idempotency-Key':randomUUID()});
+  assert.equal(booking.status,201,JSON.stringify(booking.data));
+  assert.equal((await student.call('/api/admin/overview?courseId='+first.id)).status,403);
+  const overview=await instructor.call('/api/admin/overview?courseId='+first.id);
+  assert.equal(overview.status,200);
+  assert.deepEqual(overview.data.bookings.map(row=>row.id),[booking.data.booking.id]);
+  assert.deepEqual((await instructor.call('/api/admin/overview?courseId=1')).data.bookings,[]);
+  const courseSettings=(await instructor.call(endpoint)).data.courses.find(c=>c.id===first.id);
+  const shortened=await instructor.call(endpoint,{...edit,version:courseSettings.version,lecture:{...courseSettings.lecture,endDate:'2026-12-06'},
+    lectureExceptions:courseSettings.lectureExceptions});
+  assert.equal(shortened.data.error.code,'COURSE_BOOKINGS');
+  assert.equal(absence.lectureConfig(first.id).endDate,'2026-12-13');
+  assert.equal(store.booking(booking.data.booking.id).state,'active');
+  setTime(Date.parse(date+'T11:49:59+09:00'));
+  const sessions=await student.call(prefix+'/sessions?courseId='+first.id);
+  assert.equal(sessions.status,200);
+  assert.equal(sessions.data.sessions.find(session=>session.date===date).lastReportMinute,'11:49');
+  assert.equal(sessions.data.sessions.find(session=>session.date==='2026-12-03').closed,true);
+  setTime(Date.parse(date+'T11:50:00+09:00'));
+  const rejected=await student.call(prefix+'/absences',{courseId:first.id,date,category:'other',
+    reason:'검증용 사유',privacy:true,responsibility:true,noticeVersion:PRODUCTION_NOTICE_VERSION});
+  assert.equal(rejected.data.error.code,'LECTURE_CLOSED');
+});
+
 test('disabled rollout and demo sessions cannot reach the production absence service', async t => {
   const { client } = await fixture(t, false);
   const guest = client();
   assert.equal((await guest.call('/api/bootstrap')).data.absenceEnabled, false);
   assert.equal((await guest.call(prefix + '/bootstrap')).status, 404);
+  assert.equal((await guest.login('booking-only', 'booking-only@example.test')).status, 200);
+  assert.equal((await guest.call('/api/bootstrap')).data.profileRequired, false);
+  assert.equal((await guest.call('/api/bookings')).status, 200);
   assert.throws(() => loadConfig({ DEMO_MODE: 'true', ABSENCE_ENABLED: 'true' }), /requires Google sign-in/);
+});
+
+test('Google sign-in requires one student profile across services while preserving legacy bookings', async t => {
+  const { client, store, setTime } = await fixture(t);
+  const student = client(), instructor = client();
+  await openLecture(instructor);
+  assert.equal((await instructor.call('/api/bootstrap')).data.profileRequired, false);
+  assert.equal((await instructor.call(prefix + '/bootstrap')).data.profileRequired, false);
+  const userId = 'existing-booking-user';
+  store.upsertIdentity(userId, userId + '@example.test');
+  setTime(Date.parse('2026-11-23T12:00:00+09:00'));
+  const priorFields = {
+    courseId: 1, date, studentId: '202600001', name: '가상 학생', department: '가상 학과',
+    contactPhone: '010-1234-5678', question: '기존 상담 신청', duration: 15, start: '12:00',
+  };
+  const legacy = store.create(userId, priorFields, randomUUID());
+  assert.equal((await student.login(userId, userId + '@example.test')).status, 200);
+  for (const path of ['/api/bootstrap', prefix + '/bootstrap']) {
+    const { data } = await student.call(path);
+    assert.equal(data.profileRequired, true);
+    assert.equal(data.user.profile, null);
+    assert.equal(data.pendingRejoin, null);
+  }
+  const editOptions = '/api/booking-options?courseId=1&date=' + date + '&duration=15&bookingId=' + legacy.id;
+  for (const [path, body] of [
+    ['/api/bookings'],
+    ['/api/bookings', priorFields],
+    ['/api/bookings/' + legacy.id, { ...priorFields, version: legacy.version }],
+    ['/api/bookings/' + legacy.id + '/cancel', { version: legacy.version }],
+    [editOptions],
+    [prefix + '/my'],
+  ]) {
+    const response = await student.call(path, body, { 'Idempotency-Key': randomUUID() });
+    assert.equal(response.status, 403, path);
+    assert.equal(response.data.error.code, 'PROFILE_REQUIRED', path);
+  }
+  assert.equal((await student.call('/api/schedule?courseId=1')).status, 200);
+
+  const response = await student.call(prefix + '/onboard', {
+    studentNumber: '202600001', name: ' 가상 학생 ', department: ' 가상 학과 ', agreement: true,
+  });
+  assert.equal(response.status, 200);
+  for (const path of ['/api/bootstrap', prefix + '/bootstrap']) {
+    const { data } = await student.call(path);
+    assert.equal(data.profileRequired, false);
+    assert.equal(data.user.profile.studentNumber, '202600001');
+    assert.equal(data.user.profile.name, '가상 학생');
+    assert.equal(data.user.profile.department, '가상 학과');
+  }
+  assert.deepEqual((await student.call('/api/bookings')).data.bookings.map(item => item.id), [legacy.id]);
+  assert.equal((await student.call(editOptions)).status, 200);
+  assert.equal((await student.call(prefix + '/my')).status, 200);
+  const updated = await student.call('/api/bookings/' + legacy.id, {
+    ...priorFields, question: '수정한 상담 내용', version: legacy.version,
+  });
+  assert.equal(updated.status, 200);
+  const cancel = await student.call('/api/bookings/' + legacy.id + '/cancel', { version: updated.data.booking.version });
+  assert.equal(cancel.status, 200);
 });
 
 test('course rosters combine registration and activity, keeping one profile across courses', async t => {
@@ -167,6 +300,32 @@ test('course rosters combine registration and activity, keeping one profile acro
   assert.equal((await roster(course.id)).students[0].name,'정정 학생');
   store.manageCourse('professor',course.id,{action:'archive',version:course.version});
   assert.deepEqual(numbers(await roster(course.id)),['202600001','202600002']);
+});
+
+test('the instructor dashboard requests only the selected course and the fields used to process cases',async t=>{
+  const {client,store,absence}=await fixture(t);
+  const instructor=client(),student=client();
+  await openLecture(instructor);
+  await onboard(student,'student','202600001');
+  const first=await report(student);
+  const course=store.saveCourse('professor',{title:'다른 학과 과목',year:2026,term:'fall',active:true,poolId:1});
+  absence.saveLecture('professor',course.id,{...absence.lectureConfig(1),version:0});
+  const second=await student.call(prefix+'/absences',{
+    courseId:course.id,date,category:'other',reason:'별도 과목 사유',responsibility:true,privacy:true,
+    noticeVersion:PRODUCTION_NOTICE_VERSION,
+  });
+  assert.equal(second.status,201);
+  const path=prefix+'/admin/dashboard?courseId=';
+  const result=await instructor.call(path+'1');
+  assert.equal(result.status,200);
+  assert.deepEqual(Object.keys(result.data),['cases']);
+  assert.deepEqual(result.data.cases.map(item=>item.id),[first.id]);
+  assert.doesNotMatch(JSON.stringify(result.data),/별도 과목 사유|다른 학과 과목|"history"|"actor"|"student_id"/);
+  assert.equal((await instructor.call(path+course.id)).data.cases[0].reason,'별도 과목 사유');
+  assert.equal((await instructor.call(path+'')).status,400);
+  assert.equal((await instructor.call(path+'9999')).status,404);
+  assert.equal((await student.call(path+'1')).status,403);
+  assert.equal((await client().call(path+'1')).status,401);
 });
 
 test('production sessions share the locked student profile and reject student or spoofed admin access', async t => {
@@ -581,6 +740,12 @@ test('a feature rollback preserves approved Google mappings and blocks retired c
   assert.equal((await replacement.call(prefix + '/onboard', {
     studentNumber: profile.studentNumber, name: profile.name, department: profile.department, agreement: true,
   })).data.pending, true);
+  for (const path of ['/api/bootstrap', prefix + '/bootstrap']) {
+    const { data } = await replacement.call(path);
+    assert.equal(data.profileRequired, true);
+    assert.equal(data.pendingRejoin, 'pending');
+  }
+  assert.equal((await replacement.call('/api/bookings')).data.error.code, 'PROFILE_REQUIRED');
   assert.equal((await instructor.call(admin + 'rejoin', { loginId: 'new' })).status, 200);
   await disable();
   assert.equal((await previous.login('student', 'student@example.test')).status, 403);
