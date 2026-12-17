@@ -118,8 +118,8 @@ async function refreshView(requestedCourseId, requestingAdmin) {
   if(needsRegistration(state)){bookings=[];$('#my-list').replaceChildren();return;}
   if(continueToAbsence())return;
   renderGuidance();
-  bookings=state.user&&!state.user.admin?(await api('/api/bookings')).bookings:[];
-  renderMine();
+  if(state.user&&!state.user.admin)await refreshMyBookings();
+  else{bookings=[];renderMine();}
   if(state.user?.admin&&courseId){
     await loadAdmin();
     if(!state.course.archived){
@@ -355,6 +355,7 @@ document.querySelector('a[href="#booking"]').addEventListener('click',event=>{if
 function render() {
   const admin=!!state.user?.admin;
   const registrationNeeded=needsRegistration(state);
+  $('#refresh-button').hidden=admin||registrationNeeded||!state.user;
   applyCourseTheme(courseId);
   $('#language-picker').hidden=admin;
   document.documentElement.lang=admin?'ko':language;
@@ -617,6 +618,7 @@ function showBookingReceipt(receipt, refreshFailed=false) {
 async function refreshAfterBookingChange(message) {
   const receipt={message};
   bookingReceipt=receipt;
+  showBookingListStatus(false);
   showBookingReceipt(receipt);
   try{await refresh();}
   catch{showBookingReceipt(receipt,true);}
@@ -670,6 +672,25 @@ function renderMine() {
       void refreshAfterBookingChange('예약이 취소되었습니다.');
     });
   });
+}
+async function refreshMyBookings() {
+  const {bookings:next}=await api('/api/bookings');
+  if(!Array.isArray(next))throw new Error(bookingListError());
+  bookings=next;
+  renderMine();
+  showBookingListStatus(false);
+}
+function bookingListError() {
+  return choose(
+    '예약 목록을 새로 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+    'Could not refresh your appointments. Please try again shortly.',
+    '未能刷新预约列表，请稍后重试。'
+  );
+}
+function showBookingListStatus(failed) {
+  const status=$('#booking-list-status');
+  status.textContent=failed?bookingListError():'';
+  status.hidden=!failed;
 }
 let editableDates=[];
 function populateEditDates(dates) {
@@ -1110,9 +1131,22 @@ for(const button of document.querySelectorAll('[data-role]'))button.addEventList
   try{$('#booking-form').reset();await changeLogin('/api/demo/login',{role:button.dataset.role});}catch(error){flash(error.message,true);}
 });
 $('#refresh-button').addEventListener('click',async()=>{
+  const button=$('#refresh-button');
+  if(button.disabled||!state?.user||state.user.admin||needsRegistration(state))return;
   const receipt=bookingReceipt;
-  try{await refresh();showBookingReceipt(receipt);}
-  catch(error){if(receipt)showBookingReceipt(receipt,true);else flash(error.message,true);}
+  button.disabled=true;button.setAttribute('aria-busy','true');
+  showBookingListStatus(false);
+  try{
+    const refreshed=await inSessionOrder(async()=>{
+      if(!state?.user||state.user.admin||needsRegistration(state))return false;
+      await refreshMyBookings();
+      return true;
+    });
+    if(refreshed)showBookingReceipt(receipt);
+  }catch{
+    if(receipt&&bookingReceipt===receipt)showBookingReceipt(receipt,true);
+    else showBookingListStatus(true);
+  }finally{button.disabled=false;button.removeAttribute('aria-busy');}
 });
 let adminDate='',adminView='upcoming',adminRequest=0;
 $('#admin-view-switch').addEventListener('click',event=>{
@@ -1139,6 +1173,7 @@ translateInterface();
 $('#language-picker').addEventListener('click',event=>{
   const button=event.target.closest('[data-lang]');if(!button)return;
   setLanguage(button.dataset.lang);translateInterface();
+  if(!$('#booking-list-status').hidden)showBookingListStatus(true);
   if(state){render();renderGuidance();renderMine();if(!state.user&&window.google?.accounts){$('#google-button').replaceChildren();window.google.accounts.id.renderButton($('#google-button'),{theme:'filled_black',size:'large',text:'continue_with',locale:language,width:240});}}
 });
 refresh().then(()=>{
