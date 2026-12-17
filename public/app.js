@@ -603,6 +603,24 @@ $('#reload-guidance').addEventListener('click',async()=>{
   } catch(error) {$('#guidance-status').textContent=error.message;}
 });
 
+let bookingReceipt=null;
+function showBookingReceipt(receipt, refreshFailed=false) {
+  if(!receipt||bookingReceipt!==receipt)return;
+  const status=$('#booking-change-status');
+  status.textContent=t(receipt.message)+(refreshFailed?' '+choose(
+    '예약 목록을 새로 불러오지 못했습니다. 같은 요청을 다시 보내지 말고 내 예약에서 새로고침해 주세요.',
+    'Could not refresh your appointment list. Do not submit again; choose Refresh under My Appointments.',
+    '未能刷新预约列表。请勿重复提交，请在「我的预约」中选择刷新。'
+  ):'');
+  status.hidden=false;
+}
+async function refreshAfterBookingChange(message) {
+  const receipt={message};
+  bookingReceipt=receipt;
+  showBookingReceipt(receipt);
+  try{await refresh();}
+  catch{showBookingReceipt(receipt,true);}
+}
 function reservationMarkup(booking) {
   const active=booking.state==='active';
   const canEdit=booking.canChange&&booking.courseOpen;
@@ -643,8 +661,13 @@ function renderMine() {
     const when=`${dateLabel(b.date)} ${b.slot.start}–${b.slot.end}`;
     confirm(t('예약을 취소할까요?'),[when,deadlineText('취소 마감',b.cancellationDeadline??b.deadline)].filter(Boolean).join('\n'),t('예약 취소'),async()=>{
       try{await api(`/api/bookings/${b.id}/cancel`,{version:b.version});}
-      catch(error){if(['CLOSED','STALE'].includes(error.code))await refresh();throw error;}
-      await refresh();flash('예약이 취소되었습니다.');
+      catch(error){
+        if(['CLOSED','STALE'].includes(error.code)){
+          try{await refresh();}catch{/* Keep the server's cancellation error. */}
+        }
+        throw error;
+      }
+      void refreshAfterBookingChange('예약이 취소되었습니다.');
     });
   });
 }
@@ -1016,14 +1039,11 @@ $('#feedback-form').addEventListener('submit',async e=>{
 $('#booking-form').addEventListener('input',()=>{requestKey=crypto.randomUUID();});
 $('#booking-form').addEventListener('submit',async e=>{
   e.preventDefault();const button=$('#book-button');button.disabled=true;$('#form-status').textContent='';
+  let booking;
   try {
     const input=Object.fromEntries(new FormData(e.target));
     if(!state.dates.find(day=>day.date===selected)?.rule.flexible){delete input.duration;delete input.start;}
-    const {booking}=await api('/api/bookings',{...input,date:selected,courseId},{'Idempotency-Key':requestKey});
-    e.target.elements.topic.value='';e.target.elements.question.value='';e.target.elements.referenceLink.value='';e.target.elements.agreement.checked=false;requestKey=crypto.randomUUID();
-    selected=null;selectedStart=null;consultationDuration=null;selectionNotice='';bookingFinished=true;wizardStep=1;$('#consultation-duration').value='';
-    await refresh();flash(`${dateLabel(booking.date)} ${booking.slot.start}–${booking.slot.end} · `+choose('예약 완료','Booked','预约成功'));
-    $('#my-booking').scrollIntoView({behavior:'smooth'});
+    ({booking}=await api('/api/bookings',{...input,date:selected,courseId},{'Idempotency-Key':requestKey}));
   }catch(error){
     $('#form-status').textContent=error.message;button.disabled=false;
     if(['PROFILE_REQUIRED','PROFILE_LOCKED'].includes(error.code)){
@@ -1039,11 +1059,17 @@ $('#booking-form').addEventListener('submit',async e=>{
       catch(refreshError){flash(refreshError.message,true);}
       $('#wizard-status').textContent=error.message;
     }
+    return;
   }
+  e.target.elements.topic.value='';e.target.elements.question.value='';e.target.elements.referenceLink.value='';e.target.elements.agreement.checked=false;requestKey=crypto.randomUUID();
+  selected=null;selectedStart=null;consultationDuration=null;selectionNotice='';bookingFinished=true;wizardStep=1;$('#consultation-duration').value='';
+  const receipt=refreshAfterBookingChange(dateLabel(booking.date)+' '+booking.slot.start+'–'+booking.slot.end+' · '+choose('예약 완료','Booked','预约成功'));
+  $('#my-booking').scrollIntoView({behavior:'smooth'});
+  await receipt;
 });
 $('#edit-form').addEventListener('submit',async e=>{
   e.preventDefault();const button=e.target.querySelector('[type=submit]');button.disabled=true;
-  try{await api(`/api/bookings/${editing.id}`,{...Object.fromEntries(new FormData(e.target)),version:editing.version});$('#edit-dialog').close();await refresh();flash('예약 내용이 변경되었습니다.');}
+  try{await api(`/api/bookings/${editing.id}`,{...Object.fromEntries(new FormData(e.target)),version:editing.version});}
   catch(error){
     $('#edit-status').textContent=error.message;
     if(['PROFILE_REQUIRED','PROFILE_LOCKED'].includes(error.code)){
@@ -1070,7 +1096,10 @@ $('#edit-form').addEventListener('submit',async e=>{
         }
       }catch(refreshError){$('#edit-status').textContent=refreshError.message;}
     }
+    return;
   }finally{button.disabled=!e.target.elements.start.disabled&&e.target.elements.start.options.length<=1;}
+  $('#edit-dialog').close();
+  await refreshAfterBookingChange('예약 내용이 변경되었습니다.');
 });
 $('#confirm-action').addEventListener('click',async()=>{
   const button=$('#confirm-action');button.disabled=true;
@@ -1080,7 +1109,11 @@ for(const button of document.querySelectorAll('[data-close]'))button.addEventLis
 for(const button of document.querySelectorAll('[data-role]'))button.addEventListener('click',async()=>{
   try{$('#booking-form').reset();await changeLogin('/api/demo/login',{role:button.dataset.role});}catch(error){flash(error.message,true);}
 });
-$('#refresh-button').addEventListener('click',()=>refresh().catch(e=>flash(e.message,true)));
+$('#refresh-button').addEventListener('click',async()=>{
+  const receipt=bookingReceipt;
+  try{await refresh();showBookingReceipt(receipt);}
+  catch(error){if(receipt)showBookingReceipt(receipt,true);else flash(error.message,true);}
+});
 let adminDate='',adminView='upcoming',adminRequest=0;
 $('#admin-view-switch').addEventListener('click',event=>{
   const button=event.target.closest('[data-admin-view]');
