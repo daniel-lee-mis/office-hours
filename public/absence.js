@@ -429,7 +429,13 @@ function renderDashboard() {
   const actionable = cases.filter(record => ['submitted','expired','supplement_expired'].includes(record.state));
   const visible = state.filter === 'actionable' ? actionable :
     cases.filter(record => state.filter === 'all' || record.state === state.filter);
-  const filters = [['actionable', '처리 필요 (' + actionable.length + ')'], ...Object.entries(state.boot.states), ['all', '전체 상태']];
+  const statusCounts = new Map();
+  for (const { state: key } of cases) statusCounts.set(key, (statusCounts.get(key) ?? 0) + 1);
+  const filters = [
+    ['actionable', '처리 필요 (' + actionable.length + ')'],
+    ...Object.entries(state.boot.states).map(([key, label]) => [key, label + ' (' + (statusCounts.get(key) ?? 0) + ')']),
+    ['all', '전체 상태 (' + cases.length + ')'],
+  ];
   return `${heading('유고결석 처리','처리 필요 목록에는 검토 대기 건과 증빙·보완 제출기한이 지난 미처리 건이 표시됩니다.')}
     <section class="panel">
       <div class="section-head"><h2 id="absence-case-list-title" tabindex="-1">신청 내역 <small>${visible.length}건 / 전체 ${cases.length}건</small></h2><button type="button" id="refresh-view">새로고침</button></div>
